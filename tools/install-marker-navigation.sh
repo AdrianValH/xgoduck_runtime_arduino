@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Add marker navigation to an installed XGO Duck AI 0.3.9, or remove it with --undo.
+# Add marker navigation and battery care to an installed XGO Duck AI 0.3.9, or remove it with --undo.
 # Run on the UNO Q as arduino, with Duck supported and its motors released.
 set -euo pipefail
 
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 APP=/var/lib/arduino-app-cli/releases/xgoduck-ai-0-3-9-unoq
-FILES=(duck_thing.py motion_access.py voice_process.py)
+FILES=(duck_sound.py duck_thing.py motion_access.py voice_application.py voice_process.py)
+ADDED=(marker_nav.py battery_care.py assets/need-charge-en.wav assets/charge-me-en.wav)
 WHEEL_URL=https://files.pythonhosted.org/packages/69/4e/116720df7f1f7f3b59abc608ca30fbec9d2b3ae810afe4e4d26483d9dfa0/opencv_python_headless-4.12.0.88-cp37-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl
 WHEEL_SHA256=aeb4b13ecb8b4a0beb2668ea07928160ea7c2cd2d9b5ef571bbee6bafe9cc8d0
 
@@ -27,18 +28,23 @@ SUDO=()
 if $UNDO; then
     [[ -d $BACKUP ]] || { echo "Marker navigation is not installed." >&2; exit 1; }
     arduino-app-cli app stop "$APP" || true
-    for file in "${FILES[@]}"; do "${SUDO[@]}" cp -p "$BACKUP/$file" "$APP/python/$file"; done
-    "${SUDO[@]}" rm -rf "$APP/python/marker_nav.py" "$APP/python/go_home.py" "$APP/python/vendor/opencv" "$BACKUP"
+    for file in "${FILES[@]}"; do
+        # An older version of this add-on changed fewer files.
+        [[ ! -f $BACKUP/$file ]] || "${SUDO[@]}" cp -p "$BACKUP/$file" "$APP/python/$file"
+    done
+    for file in "${ADDED[@]}"; do "${SUDO[@]}" rm -f "$APP/python/$file"; done
+    "${SUDO[@]}" rm -rf "$APP/python/vendor/opencv" "$BACKUP"
     arduino-app-cli app start --no-prepare "$APP"
     echo "Removed. The original files are back."
     exit 0
 fi
 
 # Never overwrite files that someone changed after installing 0.3.9.
-if [[ ! -d $BACKUP ]]; then
-    (cd "$APP/python" && sha256sum --check --quiet "$SOURCE/tools/marker-navigation-base.sha256") || {
-        echo "These app files are not the original 0.3.9 ones. Nothing was changed." >&2; exit 1; }
-fi
+for file in "${FILES[@]}"; do
+    [[ ! -f $BACKUP/$file ]] || continue
+    (cd "$APP/python" && grep "  $file\$" "$SOURCE/tools/marker-navigation-base.sha256" | sha256sum --check --quiet) || {
+        echo "$file is not the original 0.3.9 one. Nothing was changed." >&2; exit 1; }
+done
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -50,16 +56,17 @@ if [[ ! -d $APP/python/vendor/opencv/cv2 ]]; then
 fi
 
 arduino-app-cli app stop "$APP" || true
-if [[ ! -d $BACKUP ]]; then
-    "${SUDO[@]}" mkdir -p "$BACKUP.new"
-    for file in "${FILES[@]}"; do "${SUDO[@]}" cp -p "$APP/python/$file" "$BACKUP.new/$file"; done
-    "${SUDO[@]}" mv "$BACKUP.new" "$BACKUP"
-fi
+"${SUDO[@]}" mkdir -p "$BACKUP"
+for file in "${FILES[@]}"; do
+    [[ ! -f $BACKUP/$file ]] || continue
+    "${SUDO[@]}" cp -p "$APP/python/$file" "$BACKUP/$file.new"
+    "${SUDO[@]}" mv "$BACKUP/$file.new" "$BACKUP/$file"
+done
 if [[ -d $WORK/opencv ]]; then
     "${SUDO[@]}" rm -rf "$APP/python/vendor/opencv"
     "${SUDO[@]}" cp -r "$WORK/opencv" "$APP/python/vendor/opencv"
 fi
-for file in marker_nav.py go_home.py "${FILES[@]}"; do
+for file in "${ADDED[@]}" "${FILES[@]}"; do
     "${SUDO[@]}" install -m 0644 "$SOURCE/python/$file" "$APP/python/$file"
 done
 "${SUDO[@]}" chmod -R a+rX "$APP/python/vendor/opencv"

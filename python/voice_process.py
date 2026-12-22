@@ -33,7 +33,7 @@ class Runtime:
         self.mouth = SpeechMouthPublisher(self.mouth_sender.send)
         self.loop = None
         self.session = None
-        self.app = self.navigator = self.home = None
+        self.app = self.navigator = self.battery = None
         self.gate = self.bench = None
         self.transition = asyncio.Lock()
         self.stop = asyncio.Event()
@@ -135,8 +135,8 @@ class Runtime:
         self.update(state='media', message='Web audio owns the USB sound devices; chat will resume afterwards.')
 
     async def withdraw_motion(self):
-        if self.home is not None:
-            self.home.close()
+        if self.battery is not None:
+            self.battery.close()
         if self.navigator is not None:
             self.navigator.cancel('Voice control ended.')
         try:
@@ -191,8 +191,8 @@ class Runtime:
             from no_audio import NoAudio
             audio_options['audio_factory'] = NoAudio
         from application import Application
+        from battery_care import BatteryCare
         from duck_thing import DuckThing
-        from go_home import HomeKeeper
         from marker_nav import MarkerNavigator
         from voice_media import vision_type
         DuckApplication = application_type(Application, self)
@@ -214,10 +214,11 @@ class Runtime:
             read_state=read_state,
             read_tof=lambda: request(self.motion_port, self.token, '/tof'),
             notify=lambda arrived: app.mcp_quack('wheee' if arrived else 'inquire'))
-        self.home = HomeKeeper(self.navigator, read_state, tried=self.home is not None and self.home.tried)
+        self.battery = BatteryCare(self.navigator, read_state, lambda **body: robot.send(**body),
+                                   lambda clip: app.mcp_quack(clip), previous=self.battery)
         robot = DuckThing(self.motion_port, self.token, self.config, session=session_id,
                           sound_player=lambda kind: app.mcp_quack(kind), navigator=self.navigator,
-                          home=self.home)
+                          battery=self.battery)
         app = DuckApplication(dict(ota_url=ota_url(cfg), enable_wakeword=cfg['enable_wakeword'] and self.audio_ready,
             enable_aec=cfg['enable_aec'], enable_camera=cfg['enable_camera'], enable_robot=True,
             audio_available=self.audio_ready, provisioned_mqtt=dict(self.onboarding.mqtt),
@@ -263,8 +264,8 @@ class Runtime:
             if app.bound is not True:
                 self.update(state='awaiting_binding', message='Waiting for account binding.', bound=app.bound)
                 return
-            if self.home is not None:
-                self.home.start()
+            if self.battery is not None:
+                self.battery.start()
             self.update(state='idle' if self.audio_ready else 'waiting_audio',
                 message='Listening for the wake word.' if self.audio_ready else
                         'MCP service running; waiting for USB microphone and speaker.', bound=app.bound)

@@ -90,6 +90,13 @@ def application_type(base, runtime):
             except (OSError, httpx.HTTPError, ValueError):
                 return {'type': 'wifi'}
 
+        def mcp_get_device_status(self):
+            status = super().mcp_get_device_status()
+            battery = getattr(runtime, 'battery', None)
+            if battery is not None:
+                status['battery'] = battery.status()
+            return status
+
         def mcp_get_system_info(self):
             info = super().mcp_get_system_info()
             info.update(mac_address=os.environ.get('DUCK_DEVICE_ID', ''), chip_model_name='Arduino UNO Q')

@@ -37,7 +37,7 @@ calibration or account binding. Add `--undo` to go back.
 A happy sound means it arrived. A questioning sound means it did not; ask “what
 happened with the marker?” to hear why.
 
-To make Duck walk to its charging station and sit, see [go-home.md](go-home.md).
+For battery level, low-battery calls and walking to the charging station, see [battery.md](battery.md).
 
 ## If the distance is wrong
 
