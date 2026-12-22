@@ -10,11 +10,13 @@ MCP_MAX_LINEAR_SPEED = .15
 
 
 class DuckThing(Thing):
-    def __init__(self, port, token, settings=None, session=None, clock=time.monotonic, sound_player=None):
+    def __init__(self, port, token, settings=None, session=None, clock=time.monotonic, sound_player=None,
+                 navigator=None):
         super().__init__('Duck', 'XGO Duck 双足机器鸭：站立、坐下、行走、滚轮、转向、左右踢球、头部、嘴部、抓取和翻滚')
         self.port, self.token = port, token
         self.session = session
         self.clock = clock
+        self.navigator = navigator
         p = lambda name, desc, kind=ValueType.NUMBER, required=True: Parameter(name, desc, kind, required)
         if sound_player is not None:
             self.add_method('Quack', '播放本地鸭叫：greet打招呼、inquire疑问、alarm警觉、peck啄叫、chirp轻鸣、coo低鸣、wheee兴奋；不启动运动',
@@ -35,6 +37,13 @@ class DuckThing(Thing):
              p('sequence', '会话内严格递增整数，停止也必须递增')],
             lambda a: self.remote_move(**{key: a[key].get_value()
                 for key in ('direction', 'speed', 'seconds', 'controller_id', 'sequence')}))
+        if navigator is not None:
+            marker = [p('marker_id', '0-49, default 0', required=False)]
+            self.add_method('GoToMarker', 'Walk to a printed marker (point B): stands up, turns to find it, walks there '
+                            'and stops. Returns at once; GetStatus marker_navigation has progress and result. Stop ends it',
+                            marker, lambda a: self.go_to_marker(a['marker_id'].get_value()))
+            self.add_method('LookForMarker', 'Check if the printed marker is visible, with distance and direction. No motion',
+                            marker, lambda a: dict(status='success', **navigator.look(self.marker_id(a['marker_id'].get_value()))))
         self.add_method('GetStatus', '查询当前/排队/最近动作、模型及避障；接受不等于完成。按action_feedback_ready/head_feedback_ready判断所需关节；feedback_warning不阻止所有动作', [], lambda _: self.state())
         self.add_method('Stand', '站起来/起立/站稳：进入零速平衡；坐下后通过坐站模型起立。用GetStatus确认站稳',
                         [], lambda _: self.action(kind='stand'))
@@ -91,6 +100,8 @@ class DuckThing(Thing):
         bypass = motion.get('timeout_checks_disabled') is True
         problems = [('' if bypass else feedback_problem(motion, ())), motion.get('last_error', '') or
                     ('' if link_ready else '运动命令未及时到达 STM32，请检查控制通信。')]
+        if self.navigator is not None:
+            control['marker_navigation'] = self.navigator.status()
         return dict(control, motion_action=motion_action, status='success', mode=motion['mode'],
                     ready=bool(feedback_ready(motion, ()) and link_ready),
                     full_robot_ready=bool(motion.get('full_robot_ready')),
@@ -122,13 +133,29 @@ class DuckThing(Thing):
                             'center_mm', 'min_mm', 'max_mm', 'resolution', 'frequency_hz', 'grid_mm')},
                     message=front.get('blocking_reason') or sensor.get('error_message') or message)
 
+    @staticmethod
+    def marker_id(value):
+        # Voice models send whole numbers as 0 or 0.0.
+        if value is None:
+            return 0
+        return int(value) if isinstance(value, float) and value.is_integer() else value
+
+    def go_to_marker(self, marker_id):
+        self.navigator.start(self.marker_id(marker_id))
+        return dict(status='success', message='Started walking to the marker. Not there yet; GetStatus has the result.')
+
     def action(self, **body):
-        result = request(self.port, self.token, '/action', dict(body, session=self.session, issued_at=self.clock()))
+        if self.navigator is not None:
+            self.navigator.cancel('Stopped by another command.')
+        result = self.send(**body)
         if result.get('reason'):
             return dict(status='success', execution=result, message=result['reason'])
         return {'status': 'success', 'execution': result,
                 'message': 'Queued; not started yet. Use GetStatus for completion.' if result.get('status') == 'queued' else
                            'Request accepted. Use GetStatus to check completion; physical success is not evaluated.'}
+
+    def send(self, **body):
+        return request(self.port, self.token, '/action', dict(body, session=self.session, issued_at=self.clock()))
 
     def forward(self, seconds=None, pace=None):
         pace = 'normal' if pace is None else pace

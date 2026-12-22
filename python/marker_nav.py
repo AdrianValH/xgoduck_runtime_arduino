@@ -1,0 +1,291 @@
+"""Walk to a printed ArUco marker: look, take one short step, look again.
+
+Runs in the voice process. Every step is an ordinary bounded voice action, so
+the motion process keeps its feedback, standing, battery and ToF checks.
+"""
+from dataclasses import dataclass
+import json
+import math
+import sys
+import threading
+import time
+
+import numpy as np
+
+from app_paths import DATA, ROOT
+
+DICTIONARY = 'DICT_4X4_50'
+MARKER_IDS = 50
+OPENCV_DIR = ROOT / 'python/vendor/opencv'  # Filled by tools/install-marker-navigation.sh.
+SETTINGS_PATH = DATA / 'marker-navigation.json'
+# focal_px is an estimate for a 60 degree wide 640 px image. See docs/marker-navigation.md.
+DEFAULTS = dict(marker_mm=150., focal_px=554., stop_mm=350.)
+LIMITS = dict(marker_mm=(30., 500.), focal_px=(200., 2000.), stop_mm=(250., 1500.))
+
+WALK_SPEED = .1            # m/s, the default voice walking speed.
+STEP_SECONDS = (.6, 2.)
+STEER_LIMIT = .4           # rad/s while walking.
+STEER_DEADBAND = math.radians(4)
+TURN_IN_PLACE = math.radians(20)
+TURN_RATE = .8             # rad/s.
+TURN_SECONDS = (.4, 1.2)
+SEARCH_ANGLE = math.radians(30)
+SEARCH_TURNS = 18          # More than one circle, because real turns fall short.
+ARRIVE_MARGIN_MM = 30.
+OBSTACLE_MM = 200.
+SETTLE_SECONDS = .5        # Let the body and the camera buffer settle.
+LOOK_FRAMES = 3
+TIME_LIMIT_S = 150.
+STAND_WAIT_S = 12.
+POLL_S = .1
+
+
+def load_settings(path=SETTINGS_PATH):
+    try:
+        saved = json.loads(path.read_text())
+    except FileNotFoundError:
+        saved = {}
+    if not isinstance(saved, dict) or set(saved) - set(DEFAULTS):
+        raise ValueError(f'{path.name} has unknown settings.')
+    settings = dict(DEFAULTS, **saved)
+    for key, (low, high) in LIMITS.items():
+        value = settings[key]
+        if type(value) not in (int, float) or not low <= value <= high:
+            raise ValueError(f'{path.name}: {key} must be {low:g} to {high:g}.')
+    return settings
+
+
+@dataclass(frozen=True)
+class Sighting:
+    distance_mm: float
+    bearing: float  # Radians, positive when the marker is to the right.
+
+    def as_dict(self):
+        return dict(distance_cm=round(self.distance_mm / 10), bearing_deg=round(math.degrees(self.bearing)))
+
+
+class MarkerDetector:
+    def __init__(self, settings):
+        if OPENCV_DIR.is_dir() and str(OPENCV_DIR) not in sys.path:
+            sys.path.append(str(OPENCV_DIR))
+        try:
+            import cv2
+        except ImportError as exc:
+            raise ValueError('Marker detection is not installed. Run tools/install-marker-navigation.sh.') from exc
+        cv2.setNumThreads(1)  # Leave the other cores to motion control.
+        parameters = cv2.aruco.DetectorParameters()
+        parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, DICTIONARY))
+        self.detector = cv2.aruco.ArucoDetector(dictionary, parameters)
+        self.settings = settings
+
+    def find(self, image, marker_id):
+        """Return the nearest requested marker in a PIL image, or None."""
+        gray = np.asarray(image.convert('L'))
+        corners, ids, _ = self.detector.detectMarkers(gray)
+        if ids is None:
+            return None
+        # focal_px describes a 640 px wide frame; scale it if the camera falls back.
+        focal = self.settings['focal_px'] * gray.shape[1] / 640
+        sightings = []
+        for quad, found in zip(corners, ids.flatten()):
+            if found != marker_id:
+                continue
+            points = quad.reshape(4, 2)
+            # A marker seen from the side looks narrower but keeps its height.
+            height = (np.linalg.norm(points[3] - points[0]) + np.linalg.norm(points[2] - points[1])) / 2
+            offset = points[:, 0].mean() - gray.shape[1] / 2
+            sightings.append(Sighting(float(focal * self.settings['marker_mm'] / height),
+                                      math.atan2(float(offset), focal)))
+        return min(sightings, key=lambda s: s.distance_mm, default=None)
+
+
+class _Ended(Exception):
+    """Carries the final state of a run."""
+    def __init__(self, state, message):
+        super().__init__(message)
+        self.state = state
+
+
+class MarkerNavigator:
+    def __init__(self, capture, act, read_state, read_tof, *, detector=None, settings=None,
+                 notify=lambda arrived: None, clock=time.monotonic, wait=None):
+        self.capture, self.act = capture, act
+        self.read_state, self.read_tof = read_state, read_tof
+        self.detector, self.settings = detector, settings
+        self.notify, self.clock = notify, clock
+        self.stop_event = threading.Event()
+        self.wait = wait or (lambda seconds: self.stop_event.wait(seconds))
+        self.lock = threading.Lock()
+        self.thread = None
+        self.active = False
+        self.progress = dict(state='idle')
+
+    def status(self):
+        with self.lock:
+            return dict(self.progress)
+
+    def _update(self, **changes):
+        with self.lock:
+            self.progress.update(changes)
+
+    def _prepare(self, marker_id):
+        if type(marker_id) is not int or not 0 <= marker_id < MARKER_IDS:
+            raise ValueError(f'marker_id must be a whole number from 0 to {MARKER_IDS - 1}.')
+        if self.detector is None:
+            settings = load_settings()
+            self.detector, self.settings = MarkerDetector(settings), settings
+
+    def look(self, marker_id=0):
+        """Report what the camera sees now, without moving."""
+        self._prepare(marker_id)
+        if self.active:
+            raise ValueError('Already walking to a marker. GetStatus shows what it sees.')
+        seen = self._look(marker_id)
+        return dict(visible=seen is not None, marker_id=marker_id, **(seen.as_dict() if seen else {}))
+
+    def start(self, marker_id=0):
+        self._prepare(marker_id)
+        with self.lock:
+            if self.active:
+                raise ValueError('Already walking to a marker. Say stop first.')
+            self.active = True
+            self.stop_event.clear()
+            self.progress = dict(state='starting', marker_id=marker_id)
+        self.thread = threading.Thread(target=self.run, args=(marker_id,), name='marker-navigation', daemon=True)
+        self.thread.start()
+
+    def cancel(self, reason):
+        # The lock orders this against _step: after cancel returns, no further
+        # step can be sent, so a Stop issued next is always the last command.
+        with self.lock:
+            if self.active and not self.stop_event.is_set():
+                self.stop_event.set()
+                self.progress.update(state='cancelled', message=reason)
+
+    def run(self, marker_id):
+        try:
+            self._navigate(marker_id)
+        except _Ended as end:
+            state, message = end.state, str(end)
+        except Exception as exc:
+            state, message = 'failed', str(exc)
+        with self.lock:
+            if not self.stop_event.is_set():
+                self.progress.update(state=state, message=message)
+            final = dict(self.progress)
+            self.active = False
+        print('[marker-navigation]', json.dumps(final, ensure_ascii=False), flush=True)
+        if final['state'] != 'cancelled':
+            try:
+                self.notify(final['state'] == 'arrived')
+            except Exception as exc:
+                print('[marker-navigation] sound:', exc, flush=True)
+
+    def _navigate(self, marker_id):
+        self.read_tof()  # The first request wakes the sensor cache.
+        self._stand()
+        self.began = self.clock()
+        self._step(kind='head', head=[0., 0., 0., 0.], duration=.5)
+        turns, side = 0, -1.
+        while True:
+            if self.clock() - self.began > TIME_LIMIT_S:
+                raise _Ended('failed', 'Took too long to reach the marker.')
+            self._pause(SETTLE_SECONDS)
+            self._check_takeover(self.read_state())
+            seen = self._look(marker_id)
+            if seen is None:
+                if turns == SEARCH_TURNS:
+                    raise _Ended('not_found', 'Looked all around but could not see the marker.')
+                turns += 1
+                self._update(state='searching')
+                self._turn(side * SEARCH_ANGLE)
+                continue
+            turns = 0
+            if abs(seen.bearing) > STEER_DEADBAND:
+                side = math.copysign(1., seen.bearing)
+            self._update(state='walking', **seen.as_dict())
+            self._approach(seen)
+
+    def _approach(self, seen):
+        stop = self.settings['stop_mm']
+        remaining = seen.distance_mm - stop
+        front = (self.read_tof().get('front') or {})
+        clear = front.get('front_distance_mm') if front.get('available') else None
+        self._update(distance_sensor=clear is not None)
+        # The marker usually hangs on something the distance sensor also sees.
+        at_marker = clear is not None and clear <= stop + ARRIVE_MARGIN_MM and remaining < 200
+        if remaining <= ARRIVE_MARGIN_MM or at_marker:
+            raise _Ended('arrived', 'Reached the marker.')
+        if abs(seen.bearing) > TURN_IN_PLACE:
+            self._turn(seen.bearing)
+            return
+        if clear is not None:
+            if clear < OBSTACLE_MM:
+                raise _Ended('blocked', f'Something is {clear / 10:.0f} cm ahead.')
+            remaining = min(remaining, clear - OBSTACLE_MM / 2)
+        seconds = min(STEP_SECONDS[1], max(STEP_SECONDS[0], remaining / 1000 / WALK_SPEED))
+        # A zero turn command keeps the gyro heading hold active.
+        steer = (0. if abs(seen.bearing) <= STEER_DEADBAND else
+                 max(-STEER_LIMIT, min(STEER_LIMIT, -seen.bearing / seconds)))
+        self._step(kind='move', twist=[WALK_SPEED, 0., steer], duration=seconds)
+
+    def _turn(self, bearing):
+        seconds = min(TURN_SECONDS[1], max(TURN_SECONDS[0], abs(bearing) / TURN_RATE))
+        self._step(kind='turn', twist=[0., 0., -math.copysign(TURN_RATE, bearing)], duration=seconds)
+
+    def _stand(self):
+        if not self.read_state()['control']['movement_ready']:
+            self._step(kind='stand')
+        deadline = self.clock() + STAND_WAIT_S
+        while True:
+            control = self.read_state()['control']
+            if control['movement_ready']:
+                return
+            if self.clock() > deadline:
+                raise _Ended('failed', 'Could not stand steadily. ' + control['movement_block_reason'])
+            self._pause(POLL_S)
+
+    def _look(self, marker_id):
+        """Two of three frames must agree, so one false match cannot steer."""
+        previous = None
+        for _ in range(LOOK_FRAMES):
+            _, image = self.capture()
+            seen = self.detector.find(image, marker_id)
+            if seen and previous and abs(seen.bearing - previous.bearing) < math.radians(10):
+                return seen
+            previous = seen or previous
+        return None
+
+    def _check_takeover(self, state):
+        control = state['control']
+        cancelled = control.get('last_cancel_at')
+        if control['owner'] in ('cockpit', 'gamepad') or cancelled is not None and cancelled > self.began:
+            raise _Ended('cancelled', 'Stopped because another control took over.')
+
+    def _pause(self, seconds):
+        self.wait(seconds)
+        if self.stop_event.is_set():
+            raise _Ended('cancelled', 'Stopped.')
+
+    def _step(self, **body):
+        """Send one action and wait until the motion process reports its end."""
+        with self.lock:
+            if self.stop_event.is_set():
+                raise _Ended('cancelled', 'Stopped.')
+            reply = self.act(**body)
+        if reply['status'] == 'blocked':
+            raise _Ended('blocked', reply['reason'])
+        if reply['status'] == 'completed':
+            return
+        deadline = self.clock() + body.get('duration', 0) + STAND_WAIT_S
+        while self.clock() < deadline:
+            self._pause(POLL_S)
+            control = self.read_state()['control']
+            jobs = [control.get('action'), *control.get('recent_actions', [])]
+            job = next((j for j in jobs if j and j['id'] == reply['action_id']), None)
+            if job and job['state'] == 'completed':
+                return
+            if job and job['state'] in ('blocked', 'cancelled', 'failed'):
+                raise _Ended(job['state'], job.get('reason') or 'The step did not finish.')
+        raise _Ended('failed', 'The step did not finish in time.')
