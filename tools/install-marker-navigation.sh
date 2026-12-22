@@ -28,7 +28,7 @@ if $UNDO; then
     [[ -d $BACKUP ]] || { echo "Marker navigation is not installed." >&2; exit 1; }
     arduino-app-cli app stop "$APP" || true
     for file in "${FILES[@]}"; do "${SUDO[@]}" cp -p "$BACKUP/$file" "$APP/python/$file"; done
-    "${SUDO[@]}" rm -rf "$APP/python/marker_nav.py" "$APP/python/vendor/opencv" "$BACKUP"
+    "${SUDO[@]}" rm -rf "$APP/python/marker_nav.py" "$APP/python/go_home.py" "$APP/python/vendor/opencv" "$BACKUP"
     arduino-app-cli app start --no-prepare "$APP"
     echo "Removed. The original files are back."
     exit 0
@@ -59,7 +59,7 @@ if [[ -d $WORK/opencv ]]; then
     "${SUDO[@]}" rm -rf "$APP/python/vendor/opencv"
     "${SUDO[@]}" cp -r "$WORK/opencv" "$APP/python/vendor/opencv"
 fi
-for file in marker_nav.py "${FILES[@]}"; do
+for file in marker_nav.py go_home.py "${FILES[@]}"; do
     "${SUDO[@]}" install -m 0644 "$SOURCE/python/$file" "$APP/python/$file"
 done
 "${SUDO[@]}" chmod -R a+rX "$APP/python/vendor/opencv"

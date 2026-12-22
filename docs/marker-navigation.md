@@ -37,6 +37,8 @@ calibration or account binding. Add `--undo` to go back.
 A happy sound means it arrived. A questioning sound means it did not; ask “what
 happened with the marker?” to hear why.
 
+To make Duck walk to its charging station and sit, see [go-home.md](go-home.md).
+
 ## If the distance is wrong
 
 The camera's viewing angle is an estimate. Put the marker exactly 100 cm from the

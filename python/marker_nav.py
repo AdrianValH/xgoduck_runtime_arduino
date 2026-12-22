@@ -144,7 +144,8 @@ class MarkerNavigator:
         seen = self._look(marker_id)
         return dict(visible=seen is not None, marker_id=marker_id, **(seen.as_dict() if seen else {}))
 
-    def start(self, marker_id=0):
+    def start(self, marker_id=0, sit=False):
+        """Walk to a marker; with sit, also sit down in front of it."""
         self._prepare(marker_id)
         with self.lock:
             if self.active:
@@ -152,7 +153,7 @@ class MarkerNavigator:
             self.active = True
             self.stop_event.clear()
             self.progress = dict(state='starting', marker_id=marker_id)
-        self.thread = threading.Thread(target=self.run, args=(marker_id,), name='marker-navigation', daemon=True)
+        self.thread = threading.Thread(target=self.run, args=(marker_id, sit), name='marker-navigation', daemon=True)
         self.thread.start()
 
     def cancel(self, reason):
@@ -163,9 +164,18 @@ class MarkerNavigator:
                 self.stop_event.set()
                 self.progress.update(state='cancelled', message=reason)
 
-    def run(self, marker_id):
+    def run(self, marker_id, sit=False):
         try:
-            self._navigate(marker_id)
+            try:
+                self._navigate(marker_id)
+            except _Ended as end:
+                if end.state != 'arrived' or not sit:
+                    raise
+            self._update(state='sitting')
+            self._pause(SETTLE_SECONDS)
+            self._check_takeover(self.read_state())
+            self._step(kind='sit')
+            raise _Ended('arrived', 'Reached the marker and sat down.')
         except _Ended as end:
             state, message = end.state, str(end)
         except Exception as exc:
