@@ -190,6 +190,7 @@ class MotionAccess:
             # Older status consumers still expect the voice permission field.
             return dict(owner=self.controller.input_source, voice_motion_enabled=True,
                         remote_motion_enabled=bool(self.remote_allowed()),
+                        last_cancel_at=self.cancelled_at if math.isfinite(self.cancelled_at) else None,
                         action=dict(self.action) if self.action else None,
                         queued_actions=[dict(job) for job, _ in self.pending],
                         recent_actions=[dict(job) for job in list(self.recent_actions)[-4:]],
