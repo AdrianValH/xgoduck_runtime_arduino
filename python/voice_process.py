@@ -33,7 +33,7 @@ class Runtime:
         self.mouth = SpeechMouthPublisher(self.mouth_sender.send)
         self.loop = None
         self.session = None
-        self.app = None
+        self.app = self.navigator = None
         self.gate = self.bench = None
         self.transition = asyncio.Lock()
         self.stop = asyncio.Event()
@@ -135,6 +135,8 @@ class Runtime:
         self.update(state='media', message='Web audio owns the USB sound devices; chat will resume afterwards.')
 
     async def withdraw_motion(self):
+        if self.navigator is not None:
+            self.navigator.cancel('Voice control ended.')
         try:
             await asyncio.to_thread(request, self.motion_port, self.token, '/heartbeat', {'session': None}, .5)
         except (OSError, ValueError):
@@ -188,12 +190,26 @@ class Runtime:
             audio_options['audio_factory'] = NoAudio
         from application import Application
         from duck_thing import DuckThing
+        from marker_nav import MarkerNavigator
         from voice_media import vision_type
         DuckApplication = application_type(Application, self)
         USBVision = vision_type()
         (private_directory() / 'language.ini').write_text(cfg['language'])
         self.capture_channels = CaptureChannels(channels, cfg['input_channel_mode'])
         wake_phrase, wakeword = wake_profile(cfg)
+
+        def capture():
+            if not app.mcp_camera_available():
+                raise ValueError('The camera is not available.')
+            return app.vision.capture()
+
+        self.navigator = MarkerNavigator(
+            capture, lambda **body: robot.send(**body),
+            read_state=lambda: request(self.motion_port, self.token, '/state'),
+            read_tof=lambda: request(self.motion_port, self.token, '/tof'),
+            notify=lambda arrived: app.mcp_quack('wheee' if arrived else 'inquire'))
+        robot = DuckThing(self.motion_port, self.token, self.config, session=session_id,
+                          sound_player=lambda kind: app.mcp_quack(kind), navigator=self.navigator)
         app = DuckApplication(dict(ota_url=ota_url(cfg), enable_wakeword=cfg['enable_wakeword'] and self.audio_ready,
             enable_aec=cfg['enable_aec'], enable_camera=cfg['enable_camera'], enable_robot=True,
             audio_available=self.audio_ready, provisioned_mqtt=dict(self.onboarding.mqtt),
@@ -209,8 +225,7 @@ class Runtime:
             input_downmix=self.capture_channels.pcm,
             tts_mouth_enabled=cfg['tts_mouth_enabled'], output_observer=self.mouth.observe,
             output_reset_observer=self.mouth.stop,
-            robot_factory=lambda: DuckThing(self.motion_port, self.token, self.config, session=session_id,
-                                            sound_player=lambda kind: app.mcp_quack(kind)),
+            robot_factory=lambda: robot,
             vision_factory=lambda device, client: USBVision(device, client, self.bench)))
         app.status_callback = lambda state, text: self.update(state=state, message=text, bound=app.bound)
         app._duck_session = session_id

@@ -269,8 +269,9 @@ class VoiceMotionTest(unittest.TestCase):
 
     def test_full_mcp_tools_list_with_camera_fits_deployed_gateway_packet_budget(self):
         mcp = self.mcp()
-        # Production also exposes the phone remote permission and duck sounds.
-        mcp.thing_manager.add_thing(DuckThing(0, 'unused', settings=Mock(), sound_player=Mock()))
+        # Production also exposes the phone remote permission, duck sounds and marker walking.
+        mcp.thing_manager.add_thing(DuckThing(0, 'unused', settings=Mock(), sound_player=Mock(),
+                                                navigator=Mock()))
         mcp.self_provider = Mock()
         mcp.self_provider.mcp_camera_available.return_value = True
         reply = mcp.handle_message({'id': 1, 'method': 'tools/list', 'params': {'withUserTools': True}})
