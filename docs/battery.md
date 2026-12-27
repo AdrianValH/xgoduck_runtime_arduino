@@ -6,7 +6,7 @@ Ducky can tell you roughly how full its battery is, and it asks for a charge in 
 | --- | --- |
 | Any time | Answers “Hey Ducky, how much battery do you have?” |
 | About 35 % | Says “I need a charge.” With automatic go-home on, it then walks to its station, sits and says “Please charge me” |
-| About 30 % | Sits down where it is and says “Please charge me.” |
+| About 33 % | Sits down where it is and says “Please charge me.” |
 | 6.6 V or less | The app's own protection plays its warning, sits Duck down and releases the motors |
 
 **Duck does not charge by itself.** Turn the power switch off, then plug in the
@@ -27,7 +27,8 @@ work without printing any marker.
   pulls the voltage down. After a start, the first value takes about 15 seconds.
 - Duck says each sentence once per discharge and sits by itself once. It starts
   again when the battery is above about 70 %.
-- 35 % and 30 % are less than 0.1 V apart, so the two calls can come close together.
+- 35 % and 33 % are only about 0.02 V apart, less than Duck can measure reliably. Expect
+  the two calls right after each other. A walk home that has started is not interrupted.
 - It sits only from a steady stand, and not while a gamepad or the cockpit is driving.
   It never switches the motors on for this.
 - “I need a charge” replaces the App's own charge reminder while voice chat is connected,
@@ -55,4 +56,4 @@ value gives a higher percentage:
 To let Duck go by itself at about 35 %, say “Hey Ducky, turn on automatic go home.”
 This is off until you ask for it, because Duck then **starts walking without being
 told**. Turn it off before you put Duck on a table or near stairs. If it cannot find
-the marker, it stays there, and sits down at about 30 %.
+the marker, it stays there, and sits down at about 33 %.
