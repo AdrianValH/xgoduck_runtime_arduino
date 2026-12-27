@@ -15,9 +15,8 @@ from app_paths import DATA
 SETTINGS_PATH = DATA / 'battery.json'
 # Automatic trips are off until someone turns them on: Duck may be on a table.
 DEFAULTS = dict(auto_go_home=False, marker_id=1, offset_v=0.)
-CALL_PERCENT, SIT_PERCENT = 20, 15
-HOME_PERCENT = 30           # Walking sags the voltage: leave well before the 6.6 V protection can stop the trip.
-RECHARGED_PERCENT = 50      # Far above 20 so that a resting battery cannot repeat the calls.
+CALL_PERCENT, SIT_PERCENT = 35, 30  # An automatic trip home starts with the call.
+RECHARGED_PERCENT = 70      # Far above the calls so that a resting battery cannot repeat the calls.
 # Two typical 18650 cells in series under a light load, with 0 % where the app
 # releases the motors. Real packs differ; the
 # servos also report voltage in 0.1 V steps, so treat the result as about +-10 %.
@@ -160,7 +159,7 @@ class BatteryCare:
             if self.navigator.status()['state'] == 'arrived':
                 self.done.add('sit')
                 return self._speak('beg', 'charge-me')
-        if level > (HOME_PERCENT if auto else CALL_PERCENT):
+        if level > CALL_PERCENT:
             return None
         if 'call' not in self.done:
             return self._speak('call', 'need-charge')
