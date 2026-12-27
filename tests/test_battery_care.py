@@ -15,7 +15,7 @@ from duck_sound import PHRASES, DuckSoundPlayer, sound_pcm
 from duck_thing import DuckThing
 from voice_application import application_type
 
-FULL, AT_40, AT_34, AT_25 = 8.3, 7.36, 7.312, 7.215
+FULL, AT_45, AT_38, AT_25 = 8.3, 7.39, 7.344, 7.215
 
 
 class LevelTest(unittest.TestCase):
@@ -97,11 +97,11 @@ class BatteryCareTest(marker.GoToMarkerTest):
         self.assertEqual(self.run_for(20), [])
         self.assertAlmostEqual(self.call('Duck.GetStatus')[1]['battery']['level'], 50, delta=1)
 
-    def test_calls_at_35_then_sits_and_asks_at_33_once(self):
+    def test_calls_at_40_then_sits_and_asks_at_35_once(self):
         self.begin()
-        self.volts = AT_40
+        self.volts = AT_45
         self.assertEqual(self.run_for(60), [])
-        self.volts = AT_34
+        self.volts = AT_38
         self.assertEqual(self.run_for(60), ['call'])
         self.assertEqual((self.said, self.phase()), (['need-charge'], 'idle'))
         self.volts = AT_25
@@ -113,18 +113,18 @@ class BatteryCareTest(marker.GoToMarkerTest):
 
     def test_automatic_trip_walks_home_sits_and_asks(self):
         self.begin(auto=True)
-        self.volts = AT_40
+        self.volts = AT_45
         self.assertEqual(self.run_for(60), [])
-        self.volts = AT_34
+        self.volts = AT_38
         self.assertEqual(self.run_for(60), ['call', 'home', 'beg'])
         self.assertAlmostEqual(self.world.distance(), .35, delta=.08)
         self.assertEqual(self.phase(), 'sit')
         self.volts = AT_25
         self.assertEqual(self.run_for(60), [])
 
-    def test_reaching_33_during_the_walk_home_does_not_stop_it(self):
+    def test_reaching_35_during_the_walk_home_does_not_stop_it(self):
         self.begin(auto=True)
-        self.volts = AT_34
+        self.volts = AT_38
         during = []
 
         def low_while_walking():
@@ -147,9 +147,9 @@ class BatteryCareTest(marker.GoToMarkerTest):
                 self.assertEqual(self.run_for(60), expected)
                 self.assertEqual(self.said, ['need-charge', 'charge-me'])
 
-    def test_failed_trip_is_not_repeated_and_still_sits_at_33(self):
+    def test_failed_trip_is_not_repeated_and_still_sits_at_35(self):
         self.begin(auto=True, world=marker.World((1., 0.), marker_id=7))
-        self.volts = AT_34
+        self.volts = AT_38
         self.assertEqual(self.run_for(60), ['call', 'home'])
         self.assertEqual((self.navigator.status()['state'], self.phase()), ('not_found', 'idle'))
         self.volts = AT_25
@@ -207,7 +207,7 @@ class BatteryCareTest(marker.GoToMarkerTest):
 
     def test_a_busy_speaker_is_retried(self):
         self.begin()
-        self.volts = AT_34
+        self.volts = AT_38
         self.care.say = Mock(side_effect=[ValueError('busy'), None])
         with self.assertRaisesRegex(ValueError, 'busy'):
             self.run_for(40)
@@ -229,7 +229,7 @@ class BatteryCareTest(marker.GoToMarkerTest):
 
     def test_reconnecting_does_not_repeat_the_calls(self):
         self.begin()
-        self.volts = AT_34
+        self.volts = AT_38
         self.run_for(40)
         previous = self.care
         self.care = BatteryCare(self.navigator, previous.read_state, previous.act, self.said.append,

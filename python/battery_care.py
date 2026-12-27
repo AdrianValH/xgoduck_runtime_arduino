@@ -15,7 +15,7 @@ from app_paths import DATA
 SETTINGS_PATH = DATA / 'battery.json'
 # Automatic trips are off until someone turns them on: Duck may be on a table.
 DEFAULTS = dict(auto_go_home=False, marker_id=1, offset_v=0.)
-CALL_PERCENT, SIT_PERCENT = 35, 33  # An automatic trip home starts with the call.
+CALL_PERCENT, SIT_PERCENT = 40, 35  # An automatic trip home starts with the call.
 RECHARGED_PERCENT = 70      # Far above the calls so that a resting battery cannot repeat the calls.
 # Two typical 18650 cells in series under a light load, with 0 % where the app
 # releases the motors. Real packs differ; the
