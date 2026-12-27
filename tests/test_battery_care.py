@@ -15,12 +15,12 @@ from duck_sound import PHRASES, DuckSoundPlayer, sound_pcm
 from duck_thing import DuckThing
 from voice_application import application_type
 
-FULL, AT_30, AT_18, AT_12 = 8.3, 7.28, 7.1, 6.93
+FULL, AT_40, AT_25, AT_18, AT_12 = 8.3, 7.36, 7.215, 7.1, 6.93
 
 
 class LevelTest(unittest.TestCase):
     def test_level_rises_with_voltage_and_stays_in_range(self):
-        self.assertEqual((percent(5.), percent(6.), percent(7.15), percent(9.)), (0, 0, 20, 100))
+        self.assertEqual((percent(5.), percent(6.6), percent(7.15), percent(9.)), (0, 0, 20, 100))
         levels = [percent(6 + i / 100) for i in range(250)]
         self.assertEqual(levels, sorted(levels))
         for volts, level in CURVE:
@@ -99,7 +99,7 @@ class BatteryCareTest(marker.GoToMarkerTest):
 
     def test_calls_at_20_then_sits_and_asks_at_15_once(self):
         self.begin()
-        self.volts = AT_30
+        self.volts = AT_25
         self.assertEqual(self.run_for(60), [])
         self.volts = AT_18
         self.assertEqual(self.run_for(60), ['call'])
@@ -113,7 +113,9 @@ class BatteryCareTest(marker.GoToMarkerTest):
 
     def test_automatic_trip_walks_home_sits_and_asks(self):
         self.begin(auto=True)
-        self.volts = AT_18
+        self.volts = AT_40
+        self.assertEqual(self.run_for(60), [])
+        self.volts = AT_25
         self.assertEqual(self.run_for(60), ['call', 'home', 'beg'])
         self.assertAlmostEqual(self.world.distance(), .35, delta=.08)
         self.assertEqual(self.phase(), 'sit')
@@ -159,14 +161,14 @@ class BatteryCareTest(marker.GoToMarkerTest):
 
     def test_leaves_the_controllers_own_protection_alone(self):
         self.begin(auto=True)
-        self.volts, self.low = 5.9, True
+        self.volts, self.low = 6.5, True
         self.assertEqual(self.run_for(40), [])
 
     def test_voltage_while_walking_is_not_used(self):
         self.begin()
         self.run_for(20)
         self.call('Duck.Forward', seconds=8)
-        self.volts = 6.5
+        self.volts = 6.7
         self.assertEqual(self.run_for(7), [])
         self.assertEqual(self.care.status()['level'], 99)
         self.volts = FULL
@@ -185,6 +187,20 @@ class BatteryCareTest(marker.GoToMarkerTest):
         with self.assertRaisesRegex(ValueError, 'busy'):
             self.run_for(40)
         self.assertEqual(self.run_for(10), ['call'])
+
+    def test_app_reminder_is_spoken_once_without_waiting_for_a_level(self):
+        self.begin()
+        self.assertFalse(self.care.remind())  # Without its thread, the App plays its own reminder.
+        self.care.thread = Mock()
+        self.assertTrue(self.care.remind())
+        self.call('Duck.Forward', seconds=3)
+        self.run_for(2)
+        self.assertEqual(self.said, ['need-charge'])
+        self.care.remind()
+        self.run_for(2)
+        self.assertEqual(self.said, ['need-charge'])
+        self.care.close()
+        self.assertFalse(self.care.remind())
 
     def test_reconnecting_does_not_repeat_the_calls(self):
         self.begin()

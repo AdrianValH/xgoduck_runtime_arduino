@@ -2,7 +2,7 @@
 
 Runs in the voice process. Nothing here arms the motors: Duck only sits or
 leaves by itself when it is already standing still under balance control. The
-controller's own protection at 6.0 V stays in charge below all of this.
+controller's own protection (6.6 V in app 0.3.10) stays in charge below all of this.
 """
 from collections import deque
 import json
@@ -16,10 +16,12 @@ SETTINGS_PATH = DATA / 'battery.json'
 # Automatic trips are off until someone turns them on: Duck may be on a table.
 DEFAULTS = dict(auto_go_home=False, marker_id=1, offset_v=0.)
 CALL_PERCENT, SIT_PERCENT = 20, 15
+HOME_PERCENT = 30           # Walking sags the voltage: leave well before the 6.6 V protection can stop the trip.
 RECHARGED_PERCENT = 50      # Far above 20 so that a resting battery cannot repeat the calls.
-# Two typical 18650 cells in series under a light load. Real packs differ; the
+# Two typical 18650 cells in series under a light load, with 0 % where the app
+# releases the motors. Real packs differ; the
 # servos also report voltage in 0.1 V steps, so treat the result as about +-10 %.
-CURVE = ((6., 0), (6.88, 10), (7.15, 20), (7.28, 30), (7.36, 40), (7.42, 50),
+CURVE = ((6.6, 0), (6.88, 10), (7.15, 20), (7.28, 30), (7.36, 40), (7.42, 50),
          (7.5, 60), (7.6, 70), (7.84, 80), (8.09, 90), (8.33, 100))
 MOTORS_OFF_RISE_V = .1      # Without servo load the same battery reads higher.
 SETTLE_S = 3.               # Walking pulls the voltage down; let it recover first.
@@ -75,7 +77,7 @@ class BatteryCare:
         self.volts = self.level = None
         self.samples = deque()
         self.still_since = self.last_tick = None
-        self.going_home = False
+        self.going_home = self.reminded = False
 
     def status(self):
         """Battery part of the replies that the voice agent reads."""
@@ -103,6 +105,13 @@ class BatteryCare:
 
     def go_home(self):
         self.navigator.start(self.settings['marker_id'], sit=True)
+
+    def remind(self):
+        """Take over the app's own charge reminder, whose playback ends the chat and any walk."""
+        if self.thread is None or not self.thread.is_alive() or self.stop_event.is_set():
+            return False
+        self.reminded = True
+        return True
 
     def _sample(self, motion, moving):
         battery, now = motion.get('battery') or {}, self.clock()
@@ -137,15 +146,21 @@ class BatteryCare:
             level, auto = self.level, self.settings['auto_go_home']
             if level is not None and level >= RECHARGED_PERCENT:
                 self.done.clear()
-        # Below 6.0 V the controller plays its own warning, sits and releases the motors.
-        if level is None or busy or (motion.get('battery') or {}).get('low'):
+        # In protection the controller plays its own warning, sits and releases the motors.
+        if (motion.get('battery') or {}).get('low'):
+            return None
+        if self.reminded:
+            if not self.done & {'call', 'beg'}:
+                self._speak('call', 'need-charge')
+            self.reminded = False
+        if level is None or busy:
             return None
         if self.going_home:
             self.going_home = False
             if self.navigator.status()['state'] == 'arrived':
                 self.done.add('sit')
                 return self._speak('beg', 'charge-me')
-        if level > CALL_PERCENT:
+        if level > (HOME_PERCENT if auto else CALL_PERCENT):
             return None
         if 'call' not in self.done:
             return self._speak('call', 'need-charge')
