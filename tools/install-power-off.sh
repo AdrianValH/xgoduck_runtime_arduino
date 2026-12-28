@@ -31,7 +31,7 @@ fi
 
 install -d -m 0755 "$LIBRARY"
 install -m 0755 "$SOURCE/xgoduck-power-off.sh" "$LIBRARY/"
-install -m 0644 "$SOURCE/switch-off-en.wav" "$LIBRARY/"
+install -m 0644 "$SOURCE"/*.wav "$LIBRARY/"
 # PathChanged ignores a file that already exists, so an old request cannot act at startup.
 cat > "$UNITS/xgoduck-power-off.path" <<UNIT
 [Unit]

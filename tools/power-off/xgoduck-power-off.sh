@@ -4,7 +4,7 @@
 # this stops the App, makes the storage read-only and says when to use the switch.
 set -u
 request=$1
-sound=$(dirname "$0")/switch-off-en.wav
+sounds=$(dirname "$0")
 
 # Deleting the request wakes the service once more; that run ends here.
 [[ -f $request ]] || exit 0
@@ -19,7 +19,7 @@ speak() {
     for card in /proc/asound/card[0-9]*; do
         [[ -f $card/usbid ]] || continue
         compgen -G "$card/pcm*p" >/dev/null || continue
-        timeout 10 aplay -q -D "plughw:${card##*card},0" "$sound" && return
+        timeout 10 aplay -q -D "plughw:${card##*card},0" "$sounds/$1.wav" && return
     done
     echo 'No USB speaker for the spoken signal.'
 }
@@ -35,13 +35,16 @@ for _ in {1..40}; do
     sleep .5
 done
 if [[ -n $(writable) ]]; then
-    echo "Still writable: $(writable | tr '\n' ' '). Restarting the board."
-    systemctl --no-block reboot
+    echo "Still writable: $(writable | tr '\n' ' '). Halting instead."
+    # Halt closes the storage too, and on the duck it did not start again (tried once).
+    # It cannot speak afterwards, so say how long to wait first.
+    speak wait-then-switch-off-en
+    systemctl --no-block halt
     exit 1
 fi
 echo 'Storage is read-only. Safe to switch off.'
 # Low-battery protection is stopped now, so keep reminding for a while.
 for _ in {1..10}; do
-    speak
+    speak switch-off-en
     sleep "${REMIND_S:-60}"
 done

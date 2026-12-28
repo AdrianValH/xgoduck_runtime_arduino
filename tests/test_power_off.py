@@ -168,10 +168,11 @@ class HostScriptTest(unittest.TestCase):
         self.assertNotIn('poweroff', log)
         self.assertNotIn('reboot', log)
 
-    def test_restarts_instead_of_claiming_safety(self):
+    def test_halts_instead_of_claiming_safety(self):
         result, log = self.run_script(readonly=False)
         self.assertNotIn('Safe to switch off', result.stdout)
-        self.assertIn('systemctl --no-block reboot', log)
+        self.assertIn('systemctl --no-block halt', log)
+        self.assertNotIn('reboot', log)
 
     def test_old_or_missing_requests_do_nothing(self):
         for options in (dict(age=300), dict(request=False)):
