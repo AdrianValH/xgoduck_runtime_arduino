@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Add marker navigation and battery care to an installed XGO Duck AI 0.3.10, or remove it with --undo.
+# Add marker navigation, battery care and voice shutdown to an installed XGO Duck AI 0.3.10, or remove it with --undo.
 # Run on the UNO Q as arduino, with Duck supported and its motors released.
 set -euo pipefail
 
@@ -8,7 +8,7 @@ APP=/var/lib/arduino-app-cli/releases/xgoduck-ai-0-3-10-unoq
 # 0.3.10 app files with the marker and battery calls merged in, and the hashes of the files they replace.
 PORTED=$SOURCE/tools/marker-navigation-0.3.10
 FILES=(duck_sound.py duck_thing.py motion_access.py voice_application.py voice_process.py)
-ADDED=(marker_nav.py battery_care.py assets/need-charge-en.wav assets/charge-me-en.wav)
+ADDED=(marker_nav.py battery_care.py power_off.py assets/need-charge-en.wav assets/charge-me-en.wav)
 WHEEL_URL=https://files.pythonhosted.org/packages/69/4e/116720df7f1f7f3b59abc608ca30fbec9d2b3ae810afe4e4d26483d9dfa0/opencv_python_headless-4.12.0.88-cp37-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl
 WHEEL_SHA256=aeb4b13ecb8b4a0beb2668ea07928160ea7c2cd2d9b5ef571bbee6bafe9cc8d0
 

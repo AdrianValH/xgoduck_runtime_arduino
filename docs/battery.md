@@ -57,3 +57,5 @@ To let Duck go by itself at about 40 %, say “Hey Ducky, turn on automatic go h
 This is off until you ask for it, because Duck then **starts walking without being
 told**. Turn it off before you put Duck on a table or near stairs. If it cannot find
 the marker, it stays there, and sits down at about 35 %.
+
+To switch Duck off safely by voice, see [shutdown.md](shutdown.md).

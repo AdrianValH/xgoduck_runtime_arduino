@@ -45,6 +45,8 @@ def application_type(base, runtime):
 
         def _on_incoming_json(self, data):
             if data.get('type') == 'stt' and data.get('text'):
+                if getattr(runtime, 'power', None) is not None:
+                    runtime.power.heard()
                 self.duck_sounds.cancel('new user speech')
             return super()._on_incoming_json(data)
 

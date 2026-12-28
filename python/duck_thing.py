@@ -11,12 +11,12 @@ MCP_MAX_LINEAR_SPEED = .15
 
 class DuckThing(Thing):
     def __init__(self, port, token, settings=None, session=None, clock=time.monotonic, sound_player=None,
-                 navigator=None, battery=None):
+                 navigator=None, battery=None, power=None):
         super().__init__('Duck', 'XGO Duck 双足机器鸭：站立、坐下、行走、滚轮、转向、左右踢球、头部、嘴部、抓取和翻滚')
         self.port, self.token = port, token
         self.session = session
         self.clock = clock
-        self.navigator, self.battery = navigator, battery
+        self.navigator, self.battery, self.power = navigator, battery, power
         p = lambda name, desc, kind=ValueType.NUMBER, required=True: Parameter(name, desc, kind, required)
         if sound_player is not None:
             self.add_method('Quack', '播放本地鸭叫：greet打招呼、inquire疑问、alarm警觉、peck啄叫、chirp轻鸣、coo低鸣、wheee兴奋；不启动运动',
@@ -49,6 +49,10 @@ class DuckThing(Thing):
                             'Returns at once; GetStatus has the result', [], lambda _: self.go_home())
             self.add_method('SetAutoGoHome', 'Only when the user asks: go home by itself when the battery is low',
                             [p('enabled', 'true/false', ValueType.BOOLEAN)], lambda a: self.set_auto_home(a['enabled'].get_value()))
+        if power is not None:
+            self.add_method('ShutDown', 'Power off Duck. Only for "shut down" / "power off" / 关机, never for stop, sit, sleep or bye. '
+                            'The first call only returns a question to ask; call again after the user says yes', [],
+                            lambda _: self.shut_down())
         self.add_method('GetStatus', '查询当前/排队/最近动作、模型及避障；接受不等于完成。按action_feedback_ready/head_feedback_ready判断所需关节；feedback_warning不阻止所有动作', [], lambda _: self.state())
         self.add_method('Stand', '站起来/起立/站稳：进入零速平衡；坐下后通过坐站模型起立。用GetStatus确认站稳',
                         [], lambda _: self.action(kind='stand'))
@@ -109,6 +113,8 @@ class DuckThing(Thing):
             control['marker_navigation'] = self.navigator.status()
         if self.battery is not None:
             control['battery'] = self.battery.status()
+        if self.power is not None:
+            control['power_off'] = self.power.status()
         return dict(control, motion_action=motion_action, status='success', mode=motion['mode'],
                     ready=bool(feedback_ready(motion, ()) and link_ready),
                     full_robot_ready=bool(motion.get('full_robot_ready')),
@@ -147,11 +153,21 @@ class DuckThing(Thing):
             return 0
         return int(value) if isinstance(value, float) and value.is_integer() else value
 
+    def shut_down(self):
+        reply = self.power.shut_down()
+        if reply['state'] != 'confirm' and self.navigator is not None:
+            self.navigator.cancel('Shutting down.')
+        return dict(status='success', **reply)
+
     def go_to_marker(self, marker_id):
+        if self.power is not None:
+            self.power.cancel('Stopped by another command.')
         self.navigator.start(self.marker_id(marker_id))
         return dict(status='success', message='Started walking to the marker. Not there yet; GetStatus has the result.')
 
     def go_home(self):
+        if self.power is not None:
+            self.power.cancel('Stopped by another command.')
         self.battery.go_home()
         return dict(status='success', message='Started walking home. Not there yet; GetStatus has the result.')
 
@@ -160,6 +176,8 @@ class DuckThing(Thing):
         return dict(status='success', battery=self.battery.status())
 
     def action(self, **body):
+        if self.power is not None:
+            self.power.cancel('Stopped by another command.')
         if self.navigator is not None:
             self.navigator.cancel('Stopped by another command.')
         result = self.send(**body)

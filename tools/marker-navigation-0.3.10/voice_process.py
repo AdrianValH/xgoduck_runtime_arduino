@@ -33,7 +33,7 @@ class Runtime:
         self.mouth = SpeechMouthPublisher(self.mouth_sender.send)
         self.loop = None
         self.session = None
-        self.app = self.navigator = self.battery = None
+        self.app = self.navigator = self.battery = self.power = None
         self.gate = self.bench = None
         self.transition = asyncio.Lock()
         self.stop = asyncio.Event()
@@ -138,6 +138,8 @@ class Runtime:
     async def withdraw_motion(self):
         if self.battery is not None:
             self.battery.close()
+        if self.power is not None:
+            self.power.cancel('Voice control ended.')
         if self.navigator is not None:
             self.navigator.cancel('Voice control ended.')
         try:
@@ -195,6 +197,7 @@ class Runtime:
         from battery_care import BatteryCare
         from duck_thing import DuckThing
         from marker_nav import MarkerNavigator
+        from power_off import PowerOff
         from voice_media import vision_type
         DuckApplication = application_type(Application, self)
         USBVision = vision_type()
@@ -217,9 +220,10 @@ class Runtime:
             notify=lambda arrived: app.mcp_quack('wheee' if arrived else 'inquire'))
         self.battery = BatteryCare(self.navigator, read_state, lambda **body: robot.send(**body),
                                    lambda clip: app.mcp_quack(clip), previous=self.battery)
+        self.power = PowerOff(read_state, lambda **body: robot.send(**body), lambda clip: app.mcp_quack(clip))
         robot = DuckThing(self.motion_port, self.token, self.config, session=session_id,
                           sound_player=lambda kind: app.mcp_quack(kind), navigator=self.navigator,
-                          battery=self.battery)
+                          battery=self.battery, power=self.power)
         app = DuckApplication(dict(ota_url=ota_url(cfg), enable_wakeword=cfg['enable_wakeword'] and self.audio_ready,
             enable_aec=cfg['enable_aec'], enable_camera=cfg['enable_camera'], enable_robot=True,
             audio_available=self.audio_ready, provisioned_mqtt=dict(self.onboarding.mqtt),
