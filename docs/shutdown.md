@@ -22,8 +22,8 @@ battery, and the App's low-battery protection is off, so do use the switch. To w
 Duck up, switch it off and on again.
 
 If you hear neither sentence nor startup sound within two minutes, the speaker may be
-unplugged. Run `ssh -t arduino@<board-ip> "sudo poweroff"` and use the switch within
-about 5 seconds after the connection closes.
+unplugged. Run `ssh -t arduino@<board-ip> "sudo poweroff"` and use the switch about
+8 seconds after the connection closes. The board starts again about 4 seconds later.
 
 ## Install
 
