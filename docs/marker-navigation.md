@@ -5,7 +5,7 @@ It turns until the camera sees the marker, takes a short step, looks again, and
 stops about 35 cm in front of it. Detection runs on the UNO Q. The voice command
 itself still needs the internet.
 
-This has been tested in simulation, not yet on a real Duck.
+On a real Duck the distance reading works. The walk is still being tuned.
 
 ## 1. Print the marker
 
@@ -57,5 +57,7 @@ the same way. `tools/make-marker.py` makes markers 0 to 49; ask for one by numbe
 
 - Duck does not walk around obstacles. If the distance sensor sees something closer
   than 20 cm before the marker, Duck stops. Without that sensor it has no obstacle check.
+- Closer than about 50 cm the marker may not fit in the picture. Duck then looks up, down and a
+  little to each side, and stops there. Hang the marker's centre level with the camera of a standing Duck.
 - The marker must be visible from somewhere Duck can turn to. There is no map.
 - In good light, expect a range of roughly 3 m.

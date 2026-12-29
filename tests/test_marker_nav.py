@@ -35,6 +35,7 @@ class World:
         self.front_mm = None
         self.turn_gain, self.drift = 1., 0.
         self.visible = True
+        self.focal, self.above, self.neck = 554, 0., 0.  # Marker centre above the camera, and neck angle.
 
     def move(self, twist, seconds):
         vx, vy, wz = twist
@@ -59,7 +60,8 @@ class World:
             left = -dx * math.sin(self.yaw) + dy * math.cos(self.yaw)
             if depth < .05:
                 return self.photo(frame)
-            corners.append((320 - 554 * left / depth, 240 - 554 * v / depth))
+            tilt = math.atan2(v + self.above, depth) - self.neck
+            corners.append((320 - self.focal * left / depth, 240 - self.focal * math.tan(tilt)))
         if self.visible:
             code = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), self.marker_id, 600)
             tile = cv2.copyMakeBorder(code, 100, 100, 100, 100, cv2.BORDER_CONSTANT, value=255)
@@ -140,6 +142,7 @@ class GoToMarkerTest(unittest.TestCase):
             while robot.now < end - 1e-9:
                 step = min(.05, end - robot.now)
                 world.move(robot.c.twist, step)
+                world.neck = robot.c.head[0]
                 robot.advance(step)
             if self.on_wait:
                 self.on_wait()
@@ -195,6 +198,35 @@ class GoToMarkerTest(unittest.TestCase):
         self.assertLess(math.hypot(self.world.x, self.world.y), .01)
         self.assertEqual(self.sounds, [False])
         self.assert_standing_still()
+
+    def test_marker_that_leaves_the_picture_up_close_never_causes_a_full_turn(self):
+        # The camera on the duck needs focal_px 667, so a marker hung too high or low disappears before the stop.
+        for above, state, stop in ((.09, 'arrived', .35), (-.09, 'arrived', .35), (.2, 'lost', .55)):
+            with self.subTest(above=above):
+                self.robot.setUp()
+                self.connect(World((1., 0.)))
+                self.world.focal, self.world.above, self.world.drift = 667, above, -.1
+                self.navigator.detector.settings = dict(DEFAULTS, focal_px=667.)
+                turned = []
+                self.on_wait = lambda: turned.append(abs(self.world.yaw))
+                result = self.go()
+                self.assertEqual(result['state'], state, result)
+                self.assertAlmostEqual(self.world.distance(), stop, delta=.12)
+                self.assertLess(max(turned), math.radians(60))
+                self.assert_standing_still()
+
+    def test_waits_when_the_duck_sways_before_a_turn(self):
+        self.connect(World((1., -.6)))
+        send, refused = self.thing.send, []
+
+        def sway(**body):
+            if body['kind'] == 'turn' and len(refused) < 3:
+                refused.append(body)
+                raise ValueError('Motion not ready. Wait a second.')
+            return send(**body)
+        self.thing.send = sway
+        self.assertEqual(self.go()['state'], 'arrived')
+        self.assertEqual(len(refused), 3)
 
     def test_goes_to_the_requested_marker_number(self):
         self.connect(World((1., 0.), marker_id=7))

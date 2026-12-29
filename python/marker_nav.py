@@ -24,14 +24,18 @@ DEFAULTS = dict(marker_mm=150., focal_px=554., stop_mm=350.)
 LIMITS = dict(marker_mm=(30., 500.), focal_px=(200., 2000.), stop_mm=(250., 1500.))
 
 WALK_SPEED = .1            # m/s, the default voice walking speed.
-STEP_SECONDS = (.6, 2.)
+STEP_SECONDS = (.6, 1.2)  # A real Duck starts to swing sideways after about a second.
 STEER_LIMIT = .4           # rad/s while walking.
 STEER_DEADBAND = math.radians(4)
 TURN_IN_PLACE = math.radians(20)
 TURN_RATE = .5             # rad/s, the default voice turning speed in 0.3.11.
 TURN_SECONDS = (.4, 1.2)
-SEARCH_ANGLE = math.radians(30)
-SEARCH_TURNS = 18          # More than one circle, because real turns fall short.
+SEARCH_ANGLE = math.radians(24)  # Turned about 35 degrees for 30 on a duck, too much to see a near marker.
+SEARCH_TURNS = 18          # More than one circle, because turns differ by floor.
+NEAR_MM = 700.             # Never turn in full circles closer than this.
+NEAR_TILTS = (-.15, .15)   # Neck angles in rad, tried before turning.
+NEAR_TURNS = tuple(math.radians(d) for d in (-25, -25, 30, 30, 30, -30))  # Left first: walking swings to the right.
+NEAR_ARRIVED_MM = 150.     # Lost this close to the stopping point counts as arrived.
 ARRIVE_MARGIN_MM = 30.
 OBSTACLE_MM = 200.
 SETTLE_SECONDS = .5        # Let the body and the camera buffer settle.
@@ -39,6 +43,7 @@ LOOK_FRAMES = 3
 TIME_LIMIT_S = 150.
 STAND_WAIT_S = 12.
 POLL_S = .1
+READY_TRIES = 5
 
 
 def load_settings(path=SETTINGS_PATH):
@@ -203,13 +208,27 @@ class MarkerNavigator:
         self._stand()
         self.began = self.clock()
         self._step(kind='head', head=[0., 0., 0., 0.], duration=.5)
-        turns, side = 0, -1.
+        turns, sweep, side = 0, 0, -1.
+        self.expected_mm = math.inf  # Marker distance after the last step, if that went as planned.
         while True:
             if self.clock() - self.began > TIME_LIMIT_S:
                 raise _Ended('failed', 'Took too long to reach the marker.')
             self._pause(SETTLE_SECONDS)
             self._check_takeover(self.read_state())
             seen = self._look(marker_id)
+            if seen is None and self.expected_mm < math.inf and sweep < len(NEAR_TURNS):
+                # It was in view one step ago, so it can only be just outside the picture.
+                seen = self._look_up_and_down(marker_id)
+                if seen is None:
+                    if self.expected_mm - self.settings['stop_mm'] <= NEAR_ARRIVED_MM:
+                        raise _Ended('arrived', 'Reached the marker. It is too close to see completely.')
+                    self._update(state='searching')
+                    self._turn(NEAR_TURNS[sweep])
+                    sweep += 1
+                    continue
+            if seen is None and self.expected_mm < NEAR_MM:
+                # Full circles this close would only walk Duck into things.
+                raise _Ended('lost', f'Lost sight of the marker about {self.expected_mm / 10:.0f} cm away.')
             if seen is None:
                 if turns == SEARCH_TURNS:
                     raise _Ended('not_found', 'Looked all around but could not see the marker.')
@@ -217,7 +236,8 @@ class MarkerNavigator:
                 self._update(state='searching')
                 self._turn(side * SEARCH_ANGLE)
                 continue
-            turns = 0
+            turns = sweep = 0
+            self.expected_mm = seen.distance_mm
             if abs(seen.bearing) > STEER_DEADBAND:
                 side = math.copysign(1., seen.bearing)
             self._update(state='walking', **seen.as_dict())
@@ -245,6 +265,7 @@ class MarkerNavigator:
         steer = (0. if abs(seen.bearing) <= STEER_DEADBAND else
                  max(-STEER_LIMIT, min(STEER_LIMIT, -seen.bearing / seconds)))
         self._step(kind='move', twist=[WALK_SPEED, 0., steer], duration=seconds)
+        self.expected_mm = seen.distance_mm - WALK_SPEED * seconds * 1000
 
     def _turn(self, bearing):
         seconds = min(TURN_SECONDS[1], max(TURN_SECONDS[0], abs(bearing) / TURN_RATE))
@@ -253,6 +274,9 @@ class MarkerNavigator:
     def _stand(self):
         if not self.read_state()['control']['movement_ready']:
             self._step(kind='stand')
+        self._wait_steady()
+
+    def _wait_steady(self):
         deadline = self.clock() + STAND_WAIT_S
         while True:
             control = self.read_state()['control']
@@ -273,6 +297,17 @@ class MarkerNavigator:
             previous = seen or previous
         return None
 
+    def _look_up_and_down(self, marker_id):
+        seen = None
+        for tilt in NEAR_TILTS:
+            self._step(kind='head', head=[tilt, 0., 0., 0.], duration=.5)
+            self._pause(SETTLE_SECONDS)
+            seen = self._look(marker_id)
+            if seen:
+                break
+        self._step(kind='head', head=[0., 0., 0., 0.], duration=.5)
+        return seen
+
     def _check_takeover(self, state):
         control = state['control']
         cancelled = control.get('last_cancel_at')
@@ -286,10 +321,20 @@ class MarkerNavigator:
 
     def _step(self, **body):
         """Send one action and wait until the motion process reports its end."""
-        with self.lock:
-            if self.stop_event.is_set():
-                raise _Ended('cancelled', 'Stopped.')
-            reply = self.act(**body)
+        for tries_left in reversed(range(READY_TRIES)):
+            if body['kind'] in ('move', 'turn'):
+                self._wait_steady()
+            with self.lock:
+                if self.stop_event.is_set():
+                    raise _Ended('cancelled', 'Stopped.')
+                try:
+                    reply = self.act(**body)
+                    break
+                except ValueError as exc:
+                    # Duck may sway between the check and the command.
+                    if not tries_left or 'Motion not ready' not in str(exc):
+                        raise
+            self._pause(POLL_S)
         if reply['status'] == 'blocked':
             raise _Ended('blocked', reply['reason'])
         if reply['status'] == 'completed':
