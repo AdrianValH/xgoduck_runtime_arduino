@@ -25,16 +25,20 @@ LIMITS = dict(marker_mm=(30., 500.), focal_px=(200., 2000.), stop_mm=(250., 1500
 
 # Recordings of a real Duck: below about .08 m/s the legs do not step at all, and every start
 # swings the body 10 to 20 degrees right. The gyro heading hold then brings it back in 2 to 3
-# seconds, but only while the turn command is zero. So: few long steps, and no steering in them.
+# seconds, but only while the turn command is zero. So: few long steps, no steering in them, and
+# each one starts slightly left of the marker.
 WALK_SPEED = .09           # m/s
 STEP_SECONDS = (1., 2.5)
-TURN_IN_PLACE = math.radians(10)
-TURN_AGAIN = math.radians(16)  # Right after a turn, so an inexact turn is not repeated forever.
+AIM_LEFT = math.radians(8)     # Start each stretch this far left of the marker, to end up in front of it.
+# Allowed error before the first, second and later turns between two stretches,
+# so an inexact turn is not repeated forever.
+TURN_ABOVE = tuple(math.radians(d) for d in (10, 16, 24))
 TURN_RATE = .5             # rad/s, the default voice turning speed in 0.3.11.
 TURN_START_S = .5          # Measured on carpet: the first half second hardly turns,
 TURN_REAL_RATE = 1.2       # then the body turns at about this many rad/s.
 TURN_LIMIT_S = 1.2
-TURN_BACKS = 2             # Turns back to the marker by gyro after it left the picture.
+TURN_BACKS = 2             # Turns back to the marker by gyro after it left the picture,
+TURN_BACK_ABOVE = math.radians(6)  # when it should be further than this from the middle.
 SEARCH_ANGLE = math.radians(24)
 SEARCH_TURNS = 18          # More than one circle, because turns differ by floor.
 NEAR_MM = 700.             # Never turn in full circles closer than this.
@@ -213,8 +217,9 @@ class MarkerNavigator:
         self._stand()
         self.began = self.clock()
         self._step(kind='head', head=[0., 0., 0., 0.], duration=.5)
-        turns, sweep, backs, side = 0, 0, 0, -1.
-        self.marker_yaw, self.turned = None, False
+        turns, side = 0, -1.
+        self.sweep = self.backs = 0  # Searches since the last stretch; only walking counts as progress.
+        self.marker_yaw, self.turns = None, 0  # Marker direction in the gyro's frame.
         self.expected_mm = math.inf  # Marker distance after the last step, if that went as planned.
         while True:
             if self.clock() - self.began > TIME_LIMIT_S:
@@ -222,11 +227,11 @@ class MarkerNavigator:
             self._pause(SETTLE_SECONDS)
             self._check_takeover(self.read_state())
             seen = self._look(marker_id)
-            if seen is None and self.expected_mm < math.inf and sweep < len(NEAR_TURNS):
+            if seen is None and self.expected_mm < math.inf and self.sweep < len(NEAR_TURNS):
                 # It was in view one step ago, so it can only be just outside the picture.
                 away = self._bearing_by_gyro()
-                if away is not None and abs(away) > TURN_IN_PLACE and not sweep and backs < TURN_BACKS:
-                    backs += 1
+                if away is not None and abs(away) > TURN_BACK_ABOVE and not self.sweep and self.backs < TURN_BACKS:
+                    self.backs += 1
                     self._update(state='searching')
                     self._turn(away)
                     continue
@@ -235,8 +240,8 @@ class MarkerNavigator:
                     if self.expected_mm - self.settings['stop_mm'] <= NEAR_ARRIVED_MM:
                         raise _Ended('arrived', 'Reached the marker. It is too close to see completely.')
                     self._update(state='searching')
-                    self._turn(NEAR_TURNS[sweep])
-                    sweep += 1
+                    self._turn(NEAR_TURNS[self.sweep])
+                    self.sweep += 1
                     continue
             if seen is None and self.expected_mm < NEAR_MM:
                 # Full circles this close would only walk Duck into things.
@@ -248,7 +253,7 @@ class MarkerNavigator:
                 self._update(state='searching')
                 self._turn(side * SEARCH_ANGLE)
                 continue
-            turns = sweep = backs = 0
+            turns = 0
             self.expected_mm = seen.distance_mm
             yaw = self._yaw()
             self.marker_yaw = None if yaw is None else yaw - seen.bearing
@@ -266,38 +271,50 @@ class MarkerNavigator:
         # The marker usually hangs on something the distance sensor also sees.
         at_marker = clear is not None and clear <= stop + ARRIVE_MARGIN_MM and remaining < 200
         arrived = remaining <= ARRIVE_MARGIN_MM or at_marker
-        if abs(seen.bearing) > (TURN_AGAIN if self.turned else TURN_IN_PLACE):
-            self._turn(seen.bearing)
-            self.turned = True
+        off = seen.bearing if arrived else seen.bearing - AIM_LEFT
+        if abs(off) > TURN_ABOVE[min(self.turns, len(TURN_ABOVE) - 1)]:
+            self._turn(off)
             if not arrived:
                 return
         if arrived:
             raise _Ended('arrived', 'Reached the marker.')
-        self.turned = False
+        self.turns = self.sweep = self.backs = 0
         if clear is not None:
             if clear < OBSTACLE_MM:
                 raise _Ended('blocked', f'Something is {clear / 10:.0f} cm ahead.')
             remaining = min(remaining, clear - OBSTACLE_MM / 2)
         seconds = min(STEP_SECONDS[1], max(STEP_SECONDS[0], remaining / 1000 / WALK_SPEED))
+        self.path = []
         self._step(kind='move', twist=[WALK_SPEED, 0., 0.], duration=seconds)
-        self.expected_mm = seen.distance_mm - WALK_SPEED * seconds * 1000
+        self._expect(seen, WALK_SPEED * seconds * 1000)
+
+    def _expect(self, seen, walked):
+        """Work out where the marker should be after a stretch that swung to one side."""
+        path = [yaw for age, yaw in self.path if age > TURN_START_S and yaw is not None]
+        if self.marker_yaw is None or not path:
+            self.expected_mm = seen.distance_mm - walked
+            return
+        ahead, left = (seen.distance_mm * f(self.marker_yaw) - walked * sum(map(f, path)) / len(path)
+                       for f in (math.cos, math.sin))
+        self.expected_mm, self.marker_yaw = math.hypot(ahead, left), math.atan2(left, ahead)
 
     def _turn(self, bearing):
+        self.turns += 1
         seconds = min(TURN_LIMIT_S, TURN_START_S + abs(bearing) / TURN_REAL_RATE)
         self._step(kind='turn', twist=[0., 0., -math.copysign(TURN_RATE, bearing)], duration=seconds)
 
-    def _yaw(self):
+    def _yaw(self, state=None):
         """Gyro heading in radians, positive to the left; None while it is not known."""
-        hold = (self.read_state().get('motion') or {}).get('heading_hold') or {}
+        hold = ((state or self.read_state()).get('motion') or {}).get('heading_hold') or {}
         yaw = hold.get('yaw_deg')
         return math.radians(yaw) if type(yaw) in (int, float) and math.isfinite(yaw) else None
 
     def _bearing_by_gyro(self):
-        """Where the marker should be now, from how far the body turned since it was last seen."""
+        """Where the marker should be now, from the walk and turns since it was last seen."""
         yaw = self._yaw()
         if yaw is None or self.marker_yaw is None:
             return None
-        away = yaw - self.marker_yaw
+        away = math.remainder(yaw - self.marker_yaw, 2 * math.pi)
         # The gyro heading restarts at zero after a fall or an interruption.
         return away if abs(away) < math.radians(75) else None
 
@@ -369,10 +386,14 @@ class MarkerNavigator:
             raise _Ended('blocked', reply['reason'])
         if reply['status'] == 'completed':
             return
-        deadline = self.clock() + body.get('duration', 0) + STAND_WAIT_S
+        began = self.clock()
+        deadline = began + body.get('duration', 0) + STAND_WAIT_S
         while self.clock() < deadline:
             self._pause(POLL_S)
-            control = self.read_state()['control']
+            state = self.read_state()
+            control = state['control']
+            if body['kind'] == 'move':
+                self.path.append((self.clock() - began, self._yaw(state)))
             jobs = [control.get('action'), *control.get('recent_actions', [])]
             job = next((j for j in jobs if j and j['id'] == reply['action_id']), None)
             if job and job['state'] == 'completed':
