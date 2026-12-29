@@ -23,14 +23,19 @@ SETTINGS_PATH = DATA / 'marker-navigation.json'
 DEFAULTS = dict(marker_mm=150., focal_px=554., stop_mm=350.)
 LIMITS = dict(marker_mm=(30., 500.), focal_px=(200., 2000.), stop_mm=(250., 1500.))
 
-WALK_SPEED = .1            # m/s, the default voice walking speed.
-STEP_SECONDS = (.6, 1.2)  # A real Duck starts to swing sideways after about a second.
-STEER_LIMIT = .4           # rad/s while walking.
-STEER_DEADBAND = math.radians(4)
-TURN_IN_PLACE = math.radians(20)
+# Recordings of a real Duck: below about .08 m/s the legs do not step at all, and every start
+# swings the body 10 to 20 degrees right. The gyro heading hold then brings it back in 2 to 3
+# seconds, but only while the turn command is zero. So: few long steps, and no steering in them.
+WALK_SPEED = .09           # m/s
+STEP_SECONDS = (1., 2.5)
+TURN_IN_PLACE = math.radians(10)
+TURN_AGAIN = math.radians(16)  # Right after a turn, so an inexact turn is not repeated forever.
 TURN_RATE = .5             # rad/s, the default voice turning speed in 0.3.11.
-TURN_SECONDS = (.4, 1.2)
-SEARCH_ANGLE = math.radians(24)  # Turned about 35 degrees for 30 on a duck, too much to see a near marker.
+TURN_START_S = .5          # Measured on carpet: the first half second hardly turns,
+TURN_REAL_RATE = 1.2       # then the body turns at about this many rad/s.
+TURN_LIMIT_S = 1.2
+TURN_BACKS = 2             # Turns back to the marker by gyro after it left the picture.
+SEARCH_ANGLE = math.radians(24)
 SEARCH_TURNS = 18          # More than one circle, because turns differ by floor.
 NEAR_MM = 700.             # Never turn in full circles closer than this.
 NEAR_TILTS = (-.15, .15)   # Neck angles in rad, tried before turning.
@@ -208,7 +213,8 @@ class MarkerNavigator:
         self._stand()
         self.began = self.clock()
         self._step(kind='head', head=[0., 0., 0., 0.], duration=.5)
-        turns, sweep, side = 0, 0, -1.
+        turns, sweep, backs, side = 0, 0, 0, -1.
+        self.marker_yaw, self.turned = None, False
         self.expected_mm = math.inf  # Marker distance after the last step, if that went as planned.
         while True:
             if self.clock() - self.began > TIME_LIMIT_S:
@@ -218,6 +224,12 @@ class MarkerNavigator:
             seen = self._look(marker_id)
             if seen is None and self.expected_mm < math.inf and sweep < len(NEAR_TURNS):
                 # It was in view one step ago, so it can only be just outside the picture.
+                away = self._bearing_by_gyro()
+                if away is not None and abs(away) > TURN_IN_PLACE and not sweep and backs < TURN_BACKS:
+                    backs += 1
+                    self._update(state='searching')
+                    self._turn(away)
+                    continue
                 seen = self._look_up_and_down(marker_id)
                 if seen is None:
                     if self.expected_mm - self.settings['stop_mm'] <= NEAR_ARRIVED_MM:
@@ -236,9 +248,11 @@ class MarkerNavigator:
                 self._update(state='searching')
                 self._turn(side * SEARCH_ANGLE)
                 continue
-            turns = sweep = 0
+            turns = sweep = backs = 0
             self.expected_mm = seen.distance_mm
-            if abs(seen.bearing) > STEER_DEADBAND:
+            yaw = self._yaw()
+            self.marker_yaw = None if yaw is None else yaw - seen.bearing
+            if seen.bearing:
                 side = math.copysign(1., seen.bearing)
             self._update(state='walking', **seen.as_dict())
             self._approach(seen)
@@ -251,25 +265,41 @@ class MarkerNavigator:
         self._update(distance_sensor=clear is not None)
         # The marker usually hangs on something the distance sensor also sees.
         at_marker = clear is not None and clear <= stop + ARRIVE_MARGIN_MM and remaining < 200
-        if remaining <= ARRIVE_MARGIN_MM or at_marker:
-            raise _Ended('arrived', 'Reached the marker.')
-        if abs(seen.bearing) > TURN_IN_PLACE:
+        arrived = remaining <= ARRIVE_MARGIN_MM or at_marker
+        if abs(seen.bearing) > (TURN_AGAIN if self.turned else TURN_IN_PLACE):
             self._turn(seen.bearing)
-            return
+            self.turned = True
+            if not arrived:
+                return
+        if arrived:
+            raise _Ended('arrived', 'Reached the marker.')
+        self.turned = False
         if clear is not None:
             if clear < OBSTACLE_MM:
                 raise _Ended('blocked', f'Something is {clear / 10:.0f} cm ahead.')
             remaining = min(remaining, clear - OBSTACLE_MM / 2)
         seconds = min(STEP_SECONDS[1], max(STEP_SECONDS[0], remaining / 1000 / WALK_SPEED))
-        # A zero turn command keeps the gyro heading hold active.
-        steer = (0. if abs(seen.bearing) <= STEER_DEADBAND else
-                 max(-STEER_LIMIT, min(STEER_LIMIT, -seen.bearing / seconds)))
-        self._step(kind='move', twist=[WALK_SPEED, 0., steer], duration=seconds)
+        self._step(kind='move', twist=[WALK_SPEED, 0., 0.], duration=seconds)
         self.expected_mm = seen.distance_mm - WALK_SPEED * seconds * 1000
 
     def _turn(self, bearing):
-        seconds = min(TURN_SECONDS[1], max(TURN_SECONDS[0], abs(bearing) / TURN_RATE))
+        seconds = min(TURN_LIMIT_S, TURN_START_S + abs(bearing) / TURN_REAL_RATE)
         self._step(kind='turn', twist=[0., 0., -math.copysign(TURN_RATE, bearing)], duration=seconds)
+
+    def _yaw(self):
+        """Gyro heading in radians, positive to the left; None while it is not known."""
+        hold = (self.read_state().get('motion') or {}).get('heading_hold') or {}
+        yaw = hold.get('yaw_deg')
+        return math.radians(yaw) if type(yaw) in (int, float) and math.isfinite(yaw) else None
+
+    def _bearing_by_gyro(self):
+        """Where the marker should be now, from how far the body turned since it was last seen."""
+        yaw = self._yaw()
+        if yaw is None or self.marker_yaw is None:
+            return None
+        away = yaw - self.marker_yaw
+        # The gyro heading restarts at zero after a fall or an interruption.
+        return away if abs(away) < math.radians(75) else None
 
     def _stand(self):
         if not self.read_state()['control']['movement_ready']:

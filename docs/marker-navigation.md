@@ -1,7 +1,7 @@
 # Walk to a printed marker
 
 Duck can walk from where it stands (A) to a printed marker (B) in the same room.
-It turns until the camera sees the marker, takes a short step, looks again, and
+It turns until the camera sees the marker, walks a short stretch, looks again, and
 stops about 35 cm in front of it. Detection runs on the UNO Q. The voice command
 itself still needs the internet.
 
@@ -31,6 +31,7 @@ calibration or account binding. Add `--undo` to go back.
 
 1. Say “Hey Ducky, look for the marker.” Duck only reports the distance and direction.
 2. Use a carpet or another floor with grip; on a smooth table Duck turns away while walking.
+   A small swing to the side at every start is normal; Duck straightens itself while walking.
    Hold a hand near Duck, clear the floor, and stay away from stairs and table edges.
 3. Say “Hey Ducky, go to the marker.” Start about 1 m away.
 4. Say “Hey Ducky, stop” to end it. The cockpit's Stop button works too.
