@@ -4,7 +4,8 @@ Cutting the power while Duck runs can damage its log files. `sudo poweroff` avoi
 that, but the UNO Q starts again by itself a few seconds later while the battery is
 still on. “Hey Ducky, shut down” makes Duck safe to switch off, with no hurry.
 
-This has been tested on a computer with stand-in system tools, not yet on a real Duck.
+Tried once on a real Duck: it was ready to switch off about 30 seconds after the request.
+The last sentence is a recording and sounds quieter than the chat voice.
 
 ## What happens
 

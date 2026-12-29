@@ -12,7 +12,8 @@ Ducky can tell you roughly how full its battery is, and it asks for a charge in 
 **Duck does not charge by itself.** Turn the power switch off, then plug in the
 8.4 V charger. Keep the switch off while it charges.
 
-This has been tested in simulation, not yet on a real Duck.
+On a real Duck the battery question and “go home” worked. The low-battery calls and the
+automatic walk home have only been tested in simulation.
 
 ## Install
 
