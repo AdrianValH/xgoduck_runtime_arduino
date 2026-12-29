@@ -15,7 +15,7 @@ page flat, upright and at the height of Duck's camera.
 
 ## 2. Install
 
-This add-on is for the full 0.3.10 installation. Lay Duck down or hold it, and
+This add-on is for the full 0.3.11 installation. Lay Duck down or hold it, and
 release its motors. On the UNO Q, over SSH as `arduino`:
 
 ```sh
@@ -23,14 +23,15 @@ curl -fL https://github.com/AdrianValH/xgoduck_runtime_arduino/archive/refs/head
 bash xgoduck_runtime_arduino-master/tools/install-marker-navigation.sh
 ```
 
-The installer checks that your app files are the original 0.3.10 ones, saves a copy,
+The installer checks that your app files are the original 0.3.11 ones, saves a copy,
 downloads OpenCV and restarts the App. It does not touch the motor firmware,
 calibration or account binding. Add `--undo` to go back.
 
 ## 3. Try it
 
 1. Say “Hey Ducky, look for the marker.” Duck only reports the distance and direction.
-2. Hold a hand near Duck, clear the floor, and stay away from stairs and table edges.
+2. Use a carpet or another floor with grip; on a smooth table Duck turns away while walking.
+   Hold a hand near Duck, clear the floor, and stay away from stairs and table edges.
 3. Say “Hey Ducky, go to the marker.” Start about 1 m away.
 4. Say “Hey Ducky, stop” to end it. The cockpit's Stop button works too.
 

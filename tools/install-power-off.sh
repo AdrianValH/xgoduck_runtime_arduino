@@ -5,7 +5,7 @@ set -euo pipefail
 (( EUID == 0 )) || exec sudo bash "$0" "$@"
 
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/power-off
-APP=/var/lib/arduino-app-cli/releases/xgoduck-ai-0-3-10-unoq
+APP=/var/lib/arduino-app-cli/releases/xgoduck-ai-0-3-11-unoq
 UNDO=false
 for argument in "$@"; do
     case $argument in

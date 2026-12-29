@@ -6,6 +6,7 @@ the motion process keeps its feedback, standing, battery and ToF checks.
 from dataclasses import dataclass
 import json
 import math
+import os
 import sys
 import threading
 import time
@@ -27,7 +28,7 @@ STEP_SECONDS = (.6, 2.)
 STEER_LIMIT = .4           # rad/s while walking.
 STEER_DEADBAND = math.radians(4)
 TURN_IN_PLACE = math.radians(20)
-TURN_RATE = .5             # rad/s, the default voice turning speed in 0.3.10.
+TURN_RATE = .5             # rad/s, the default voice turning speed in 0.3.11.
 TURN_SECONDS = (.4, 1.2)
 SEARCH_ANGLE = math.radians(30)
 SEARCH_TURNS = 18          # More than one circle, because real turns fall short.
@@ -165,6 +166,11 @@ class MarkerNavigator:
                 self.progress.update(state='cancelled', message=reason)
 
     def run(self, marker_id, sit=False):
+        try:
+            # App 0.3.11 runs voice audio at normal priority; image search must not disturb it.
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+        except (AttributeError, OSError):
+            pass
         try:
             try:
                 self._navigate(marker_id)

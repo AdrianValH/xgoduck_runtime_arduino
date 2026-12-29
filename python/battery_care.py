@@ -2,7 +2,7 @@
 
 Runs in the voice process. Nothing here arms the motors: Duck only sits or
 leaves by itself when it is already standing still under balance control. The
-controller's own protection (6.6 V in app 0.3.10) stays in charge below all of this.
+controller's own protection (6.6 V in app 0.3.11) stays in charge below all of this.
 """
 from collections import deque
 import json

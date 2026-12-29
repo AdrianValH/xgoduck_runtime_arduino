@@ -30,7 +30,7 @@ unplugged. Run `ssh -t arduino@<board-ip> "sudo poweroff"` and use the switch ab
 
 ## Install
 
-For app 0.3.10. Lay Duck down or hold it, with its motors released. First run
+For app 0.3.11. Lay Duck down or hold it, with its motors released. First run
 `install-marker-navigation.sh` as described in [marker-navigation.md](marker-navigation.md).
 Run it again if you installed an earlier version. Then, once:
 
