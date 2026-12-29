@@ -7,16 +7,25 @@ from functools import lru_cache
 import json
 import math
 import os
+from pathlib import Path
 import sys
 import time
+import wave
 
 KINDS = ('alarm', 'greet', 'inquire', 'peck', 'chirp', 'coo', 'wheee')
+PHRASES = ('need-charge', 'charge-me')  # Recorded English speech, each under two seconds.
 MAX_DEFERRED_BYTES = 256 * 1024
 
 
 @lru_cache(maxsize=24)
 def sound_pcm(kind, identity, variant, rate, gain_db):
-    from vendor.microduck_voice import render, pcm16, seed_from_id
+    from vendor.microduck_voice import SR, render, pcm16, seed_from_id
+    if kind in PHRASES:
+        import numpy as np
+        with wave.open(str(Path(__file__).with_name('assets') / f'{kind}-en.wav'), 'rb') as clip:
+            speech = np.frombuffer(clip.readframes(clip.getnframes()), '<i2') / 32768
+            ticks = np.arange(len(speech) * SR // clip.getframerate()) * clip.getframerate() / SR
+        return pcm16(np.interp(ticks, np.arange(len(speech)), speech), rate, max(0, gain_db))
     return pcm16(render(kind, seed_from_id(identity), variant), rate, max(0, gain_db))
 
 
@@ -44,7 +53,7 @@ class DuckSoundPlayer:
         self.replaying = False
         self.deferred = deque()
         self.deferred_size = 0
-        self.variants = dict.fromkeys(KINDS, 0)
+        self.variants = dict.fromkeys(KINDS + PHRASES, 0)
         self.last = {'state': 'idle'}
 
     def call(self, kind):
@@ -69,7 +78,7 @@ class DuckSoundPlayer:
 
     @staticmethod
     def validate(kind):
-        if not isinstance(kind, str) or kind not in KINDS:
+        if not isinstance(kind, str) or kind not in KINDS + PHRASES:
             raise ValueError('kind must be ' + '/'.join(KINDS))
 
     def defer(self, event, *args):

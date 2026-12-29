@@ -13,3 +13,4 @@ uv.toml
 .uv.toml.before-xgoduck
 .idea/
 .DS_Store
+python/vendor/opencv/
