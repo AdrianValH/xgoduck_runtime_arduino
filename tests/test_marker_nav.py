@@ -36,6 +36,7 @@ class World:
         self.turn_gain, self.drift = 2.4, 0.
         self.swing = 0.  # Radians the body turns at every start, until the gyro heading hold brings it back.
         self.moving, self.start_yaw = 0., 0.
+        self.side_gain = 1.
         self.visible = True
         self.focal, self.above, self.neck = 554, 0., 0.  # Marker centre above the camera, and neck angle.
 
@@ -44,14 +45,17 @@ class World:
         if not any(twist):
             self.moving, self.start_yaw = 0., self.yaw
             return
+        if not self.moving > .5 and 0 < max(abs(twist[0]), abs(twist[1])) < .08:
+            return  # Too slow to start stepping; once it walks, it can slow down.
         self.moving += seconds
-        if self.moving <= .5 or 0 < abs(twist[0]) < .08:
+        if self.moving <= .5:
             return
-        vx, vy, wz = (1.2 * twist[0], twist[1], twist[2])  # It walks slightly faster than commanded.
+        vx, vy, wz = (1.2 * twist[0], .6 * self.side_gain * twist[1], twist[2])  # It walks slightly faster than commanded.
+        vx += .36 * abs(twist[1])  # Stepping sideways also moves it forward in the physics simulation.
         self.yaw += (wz * self.turn_gain + (self.drift if vx else 0.)) * seconds
         if vx and self.moving <= 1.:
             self.yaw += self.swing * seconds / .5
-        elif vx and not wz:
+        elif (vx or vy) and not wz:
             back = self.start_yaw - self.yaw
             self.yaw += max(-.15, min(.15, back)) * seconds
         self.x += (vx * math.cos(self.yaw) - vy * math.sin(self.yaw)) * seconds
@@ -103,6 +107,15 @@ class MarkerDetectorTest(unittest.TestCase):
                 seen = self.detector.find(World((forward, left)).image(), 0)
                 self.assertAlmostEqual(seen.distance_mm / 1000, math.hypot(forward, left), delta=.1 * forward)
                 self.assertAlmostEqual(seen.bearing, -math.atan2(left, forward), delta=.03)
+
+    def test_shows_how_far_beside_the_marker_it_stands(self):
+        for right in (-.15, -.05, 0., .08, .15):
+            with self.subTest(right=right):
+                world = World((.42, right), facing=math.pi)  # The marker is to the left when Duck stands right of it.
+                world.focal, world.yaw = 667, math.atan2(right, .42)
+                detector = MarkerDetector(dict(DEFAULTS, focal_px=667.))
+                self.assertAlmostEqual(detector.find(world.image(), 0).side_mm / 1000, right, delta=.02)
+        self.assertIsNone(self.detector.find(World((1., 0.)).image(), 0).side_mm)
 
     def test_marker_seen_from_the_side_keeps_its_distance(self):
         world = World((1.5, 0.), facing=math.pi + math.radians(45))
@@ -222,7 +235,7 @@ class GoToMarkerTest(unittest.TestCase):
     def test_marker_that_leaves_the_picture_up_close_never_causes_a_full_turn(self):
         # The camera on the duck needs focal_px 667, so a marker hung too high or low disappears before the stop.
         for above, hidden, state, stop in ((.09, False, 'arrived', .35), (-.09, False, 'arrived', .35),
-                                           (.2, False, 'arrived', .35), (0., True, 'lost', .77)):
+                                           (.2, False, 'arrived', .35), (0., True, 'lost', .6)):
             with self.subTest(above=above, hidden=hidden):
                 self.robot.setUp()
                 self.connect(World((1., 0.)))
@@ -258,6 +271,40 @@ class GoToMarkerTest(unittest.TestCase):
                     self.assertLess(abs(off), math.radians(20))
                     self.assertLess(self.robot.now - began, 45)
 
+    def test_steps_sideways_onto_the_line_in_front_of_the_marker(self):
+        for start, gain in (((.6, .2), 1.), ((.6, -.2), 1.), ((.6, .2), 1.6), ((.6, -.2), .5)):
+            with self.subTest(start=start, gain=gain):
+                self.robot.setUp()
+                self.connect(World(start, facing=math.pi))
+                self.world.focal, self.world.side_gain = 667, gain
+                self.navigator.detector.settings = dict(DEFAULTS, focal_px=667.)
+                closest = []
+                self.on_wait = lambda: closest.append(self.world.distance())
+                result = self.go()
+                self.assertEqual(result['state'], 'arrived', result)
+                self.assertLess(abs(self.world.y - start[1]), .07)
+                self.assertGreater(min(closest), .2)
+                off = self.world.yaw - math.atan2(start[1] - self.world.y, start[0] - self.world.x)
+                self.assertLess(abs(off), math.radians(20))
+                self.assert_standing_still()
+
+    def test_sideways_steps_are_limited_and_keep_clear_of_the_wall(self):
+        for front, steps in ((None, 3), (230., 0)):
+            with self.subTest(front=front):
+                self.robot.setUp()
+                self.connect(World((.4, .15), facing=math.pi))
+                self.world.focal, self.world.side_gain, self.world.front_mm = 667, 0., front
+                self.navigator.detector.settings = dict(DEFAULTS, focal_px=667.)
+                aside, send = [], self.thing.send
+
+                def count(**body):
+                    if body['kind'] == 'move' and abs(body['twist'][1]) == .1:
+                        aside.append(body)
+                    return send(**body)
+                self.thing.send = count
+                self.assertEqual(self.go()['state'], 'arrived')
+                self.assertEqual(len(aside), steps)
+
     def test_turns_back_by_gyro_when_the_last_step_swung_the_marker_out_of_view(self):
         self.connect(World((.62, 0.)))
         self.world.focal, self.world.swing = 667, math.radians(-50)
@@ -270,6 +317,64 @@ class GoToMarkerTest(unittest.TestCase):
         self.connect(World((1., 0.)))
         self.world.swing = math.radians(-20)
         self.assertEqual(self.go()['state'], 'arrived')
+
+    def test_every_stretch_ends_with_a_gradual_slow_down(self):
+        self.connect(World((1.5, 0.)))
+        speeds = []
+        self.on_wait = lambda: speeds.append(self.robot.c.twist[0])
+        self.assertEqual(self.go()['state'], 'arrived')
+        stops = [before for before, now in zip(speeds, speeds[1:]) if before and not now]
+        self.assertGreater(len(stops), 2)
+        self.assertEqual(set(stops), {.03})
+        self.assertLessEqual(max(before - now for before, now in zip(speeds, speeds[1:])), .031)
+
+    def test_still_arrives_when_the_slow_down_is_refused(self):
+        self.connect(World((1., 0.)))
+        send = self.thing.send
+
+        def refuse(**body):
+            if body['kind'] == 'move' and body['twist'][0] < .09:
+                raise ValueError('Voice action queue is full.')
+            return send(**body)
+        self.thing.send = refuse
+        self.assertEqual(self.go()['state'], 'arrived')
+
+    def test_waits_until_the_body_has_stopped_swaying(self):
+        self.connect(World((1., 0.)))
+        recovery, swayed_until = self.robot.c.recovery, self.robot.now + 1.5
+
+        def sway():
+            swaying = self.robot.now < swayed_until
+            recovery.pitch_deg = 6. * math.sin(self.robot.now * 9) if swaying else 0.
+            recovery.roll_deg = 0.
+        self.on_wait = sway
+        self.navigator._settle()
+        self.assertGreaterEqual(self.robot.now, swayed_until)
+        self.assertLess(self.robot.now, swayed_until + 1.)
+
+    def test_a_fall_ends_the_walk_without_any_further_command(self):
+        for sit in (False, True):
+            with self.subTest(sit=sit):
+                self.robot.setUp()
+                self.sounds.clear()
+                self.connect(World((1., 0.)))
+                fallen, sent, send = [], [], self.thing.send
+                self.thing.send = lambda **body: (sent.append((self.robot.now, body['kind'])), send(**body))[1]
+
+                def fall():
+                    if self.world.x > .2 and not fallen and not self.robot.access._action_running():
+                        fallen.append(self.robot.now)
+                        self.robot.c.recovery.phase = 'getup'
+                        self.robot.c.recovery.transitions += 1
+                    elif fallen and self.robot.now > fallen[0] + 1.8 and self.robot.c.recovery.phase == 'getup':
+                        self.robot.c.recovery.phase = 'walk'
+                        self.robot.c.recovery.transitions += 1
+                self.on_wait = fall
+                self.navigator.start(0, sit=sit)
+                self.navigator.thread.join(50)
+                self.assertEqual(self.navigator.status()['state'], 'fell', self.navigator.status())
+                self.assertFalse([kind for at, kind in sent if at > fallen[0]])
+                self.assertEqual(self.sounds, [False])
 
     def test_waits_when_the_duck_sways_before_a_turn(self):
         self.connect(World((1., -.6)))

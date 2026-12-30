@@ -11,7 +11,7 @@ On a real Duck, three walks from 1 m on carpet stopped at 35 cm, 2 to 4 cm besid
 
 Print [ducky-marker-0.pdf](ducky-marker-0.pdf) on A4 at **100% / actual size** and
 check that the line under it measures 100 mm. Keep the white border and tape the
-page flat, upright and at the height of Duck's camera.
+page completely flat (a curved or turned page moves the line Duck aims for), upright and at the height of Duck's camera.
 
 ## 2. Install
 
@@ -33,8 +33,16 @@ calibration or account binding. Add `--undo` to go back.
 2. Use a carpet or another floor with grip; on a smooth table Duck turns away while walking.
    A small swing to the side at every start is normal; Duck straightens itself while walking.
    Hold a hand near Duck, clear the floor, and stay away from stairs and table edges.
+   With new or grippier soles, do the first walks with a hand right behind and in front of it.
 3. Say “Hey Ducky, go to the marker.” Start about 1 m away.
 4. Say “Hey Ducky, stop” to end it. The cockpit's Stop button works too.
+
+Duck slows down before each stop and waits until it stands still before it looks around. If it
+falls over, the walk ends there, also after it got up by itself; Duck does not continue or sit.
+
+Close to the marker Duck checks in the picture how far beside the marker's middle line it stands. More
+than 5 cm off, it takes up to three small steps sideways, and looks again after each one. This is new
+and only tried in a simulation. Keep about 30 cm free on both sides, because Duck has no sensor there.
 
 A happy sound means it arrived. A questioning sound means it did not; ask “what
 happened with the marker?” to hear why.
