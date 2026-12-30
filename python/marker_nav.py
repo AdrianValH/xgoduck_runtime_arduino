@@ -3,7 +3,7 @@
 Runs in the voice process. Every step is an ordinary bounded voice action, so
 the motion process keeps its feedback, standing, battery and ToF checks.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 import os
@@ -51,6 +51,15 @@ NEAR_TURNS = tuple(math.radians(d) for d in (-25, -25, 30, 30, 30, -30))  # Left
 NEAR_ARRIVED_MM = 150.     # Lost this close to the stopping point counts as arrived.
 ARRIVE_MARGIN_MM = 50.    # The shortest stretch covers about 80 mm.
 OBSTACLE_MM = 200.
+# In front of the marker, step sideways until Duck stands on the line straight out from it.
+SIDE_ABOVE_MM = 50.
+SIDE_STEPS = 3             # At most this many; each one is measured again by the camera.
+SIDE_TWIST = (-.03, .1)    # m/s. Without the small backward part Duck also walks forward (simulation).
+SIDE_REAL_SPEED, SIDE_EXTRA_MM = .045, 10.  # A sideways step covers m/s x seconds + mm in that simulation.
+SIDE_ROOM_MM = 280.        # Only with this much space in front.
+SIDE_SECONDS = (.6, 2.4)
+SIDE_SEEN_MM = 600.        # Further away one picture does not show the sideways offset well,
+SIDE_AGREE_MM = 40.        # and two pictures must agree this well.
 SETTLE_SECONDS = .5        # Let the body and the camera buffer settle,
 SETTLE_LIMIT_S = 3.        # and wait up to this long until the lean
 SETTLE_SPREAD_DEG = 1.5    # changes less than this within SETTLE_SECONDS.
@@ -80,6 +89,7 @@ def load_settings(path=SETTINGS_PATH):
 class Sighting:
     distance_mm: float
     bearing: float  # Radians, positive when the marker is to the right.
+    side_mm: float | None = None  # How far Duck stands right of the line straight out from the marker.
 
     def as_dict(self):
         return dict(distance_cm=round(self.distance_mm / 10), bearing_deg=round(math.degrees(self.bearing)))
@@ -116,9 +126,23 @@ class MarkerDetector:
             # A marker seen from the side looks narrower but keeps its height.
             height = (np.linalg.norm(points[3] - points[0]) + np.linalg.norm(points[2] - points[1])) / 2
             offset = points[:, 0].mean() - gray.shape[1] / 2
-            sightings.append(Sighting(float(focal * self.settings['marker_mm'] / height),
-                                      math.atan2(float(offset), focal)))
+            distance = float(focal * self.settings['marker_mm'] / height)
+            side = self._side(points, focal, gray.shape) if distance < SIDE_SEEN_MM else None
+            sightings.append(Sighting(distance, math.atan2(float(offset), focal), side))
         return min(sightings, key=lambda s: s.distance_mm, default=None)
+
+    def _side(self, points, focal, shape):
+        """The marker's nearer edge looks taller; that shows how far beside its middle line the camera is."""
+        import cv2
+        half = self.settings['marker_mm'] / 2
+        square = np.float32([(-half, half, 0), (half, half, 0), (half, -half, 0), (-half, -half, 0)])
+        camera = np.float32([(focal, 0, shape[1] / 2), (0, focal, shape[0] / 2), (0, 0, 1)])
+        found, rotation, position = cv2.solvePnP(square, points.astype(np.float32), camera, None,
+                                                 flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        if not found:
+            return None
+        side = float(-(cv2.Rodrigues(rotation)[0].T @ position)[0, 0])
+        return side if math.isfinite(side) else None
 
 
 class _Ended(Exception):
@@ -235,6 +259,7 @@ class MarkerNavigator:
         self._step(kind='head', head=[0., 0., 0., 0.], duration=.5)
         turns, side = 0, -1.
         self.sweep = self.backs = 0  # Searches since the last stretch; only walking counts as progress.
+        self.side_steps = 0
         self.marker_yaw, self.turns = None, 0  # Marker direction in the gyro's frame.
         self.expected_mm = math.inf  # Marker distance after the last step, if that went as planned.
         while True:
@@ -284,14 +309,22 @@ class MarkerNavigator:
         front = (self.read_tof().get('front') or {})
         clear = front.get('front_distance_mm') if front.get('available') else None
         self._update(distance_sensor=clear is not None)
+        side = seen.side_mm
+        print('[marker-navigation] sees', json.dumps(dict(
+            seen.as_dict(), side_cm=None if side is None else round(side / 10),
+            front_cm=None if clear is None else round(clear / 10))), flush=True)
         # The marker usually hangs on something the distance sensor also sees.
         at_marker = clear is not None and clear <= stop + ARRIVE_MARGIN_MM and remaining < 200
-        arrived = remaining <= ARRIVE_MARGIN_MM or at_marker
+        # A sideways step may end a little further away; that is no reason to walk again.
+        arrived = remaining <= ARRIVE_MARGIN_MM or at_marker or self.side_steps and remaining < 200
         off = seen.bearing if arrived else seen.bearing - AIM_LEFT
         if abs(off) > TURN_ABOVE[min(self.turns, len(TURN_ABOVE) - 1)]:
             self._turn(off)
-            if not arrived:
+            if not arrived or self._can_step_aside(seen, clear) and self.turns < len(TURN_ABOVE):
                 return
+        elif arrived and self._can_step_aside(seen, clear):
+            self._step_aside(seen)
+            return
         if arrived:
             raise _Ended('arrived', 'Reached the marker.')
         self.turns = self.sweep = self.backs = 0
@@ -305,15 +338,30 @@ class MarkerNavigator:
                    then=[dict(kind='move', twist=[speed, 0., 0.], duration=slow) for speed, slow in SLOW_DOWN])
         self._expect(seen, REAL_SPEED * seconds * 1000 + REAL_EXTRA_MM)
 
-    def _expect(self, seen, walked):
+    def _can_step_aside(self, seen, clear):
+        return (seen.side_mm is not None and abs(seen.side_mm) > SIDE_ABOVE_MM
+                and self.side_steps < SIDE_STEPS and min(seen.distance_mm, clear or math.inf) >= SIDE_ROOM_MM)
+
+    def _step_aside(self, seen):
+        self.side_steps += 1
+        self.turns = self.sweep = self.backs = 0
+        seconds = min(SIDE_SECONDS[1], max(SIDE_SECONDS[0], (abs(seen.side_mm) - SIDE_EXTRA_MM) / 1000 / SIDE_REAL_SPEED))
+        back, side = SIDE_TWIST[0], math.copysign(SIDE_TWIST[1], seen.side_mm)  # Right of the line: step to the left.
+        self.path = []
+        self._step(kind='move', twist=[back, side, 0.], duration=seconds,
+                   then=[dict(kind='move', twist=[back * part, side * part, 0.], duration=.3) for part in (.75, .5, .25)])
+        self._expect(seen, 0., math.copysign(SIDE_REAL_SPEED * seconds * 1000 + SIDE_EXTRA_MM, side))
+
+    def _expect(self, seen, walked, left=0.):
         """Work out where the marker should be after a stretch that swung to one side."""
         path = [yaw for age, yaw in self.path if age > TURN_START_S and yaw is not None]
         if self.marker_yaw is None or not path:
             self.expected_mm = seen.distance_mm - walked
             return
-        ahead, left = (seen.distance_mm * f(self.marker_yaw) - walked * sum(map(f, path)) / len(path)
-                       for f in (math.cos, math.sin))
-        self.expected_mm, self.marker_yaw = math.hypot(ahead, left), math.atan2(left, ahead)
+        cos, sin = (sum(map(f, path)) / len(path) for f in (math.cos, math.sin))
+        x = seen.distance_mm * math.cos(self.marker_yaw) - walked * cos + left * sin
+        y = seen.distance_mm * math.sin(self.marker_yaw) - walked * sin - left * cos
+        self.expected_mm, self.marker_yaw = math.hypot(x, y), math.atan2(y, x)
 
     def _turn(self, bearing):
         self.turns += 1
@@ -383,6 +431,9 @@ class MarkerNavigator:
             _, image = self.capture()
             seen = self.detector.find(image, marker_id)
             if seen and previous and abs(seen.bearing - previous.bearing) < math.radians(10):
+                if (seen.side_mm is None or previous.side_mm is None
+                        or abs(seen.side_mm - previous.side_mm) > SIDE_AGREE_MM):
+                    seen = replace(seen, side_mm=None)
                 return seen
             previous = seen or previous
         return None

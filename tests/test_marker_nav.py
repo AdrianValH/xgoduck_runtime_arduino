@@ -36,6 +36,7 @@ class World:
         self.turn_gain, self.drift = 2.4, 0.
         self.swing = 0.  # Radians the body turns at every start, until the gyro heading hold brings it back.
         self.moving, self.start_yaw = 0., 0.
+        self.side_gain = 1.
         self.visible = True
         self.focal, self.above, self.neck = 554, 0., 0.  # Marker centre above the camera, and neck angle.
 
@@ -44,16 +45,17 @@ class World:
         if not any(twist):
             self.moving, self.start_yaw = 0., self.yaw
             return
-        if not self.moving > .5 and 0 < abs(twist[0]) < .08:
+        if not self.moving > .5 and 0 < max(abs(twist[0]), abs(twist[1])) < .08:
             return  # Too slow to start stepping; once it walks, it can slow down.
         self.moving += seconds
         if self.moving <= .5:
             return
-        vx, vy, wz = (1.2 * twist[0], twist[1], twist[2])  # It walks slightly faster than commanded.
+        vx, vy, wz = (1.2 * twist[0], .6 * self.side_gain * twist[1], twist[2])  # It walks slightly faster than commanded.
+        vx += .36 * abs(twist[1])  # Stepping sideways also moves it forward in the physics simulation.
         self.yaw += (wz * self.turn_gain + (self.drift if vx else 0.)) * seconds
         if vx and self.moving <= 1.:
             self.yaw += self.swing * seconds / .5
-        elif vx and not wz:
+        elif (vx or vy) and not wz:
             back = self.start_yaw - self.yaw
             self.yaw += max(-.15, min(.15, back)) * seconds
         self.x += (vx * math.cos(self.yaw) - vy * math.sin(self.yaw)) * seconds
@@ -105,6 +107,15 @@ class MarkerDetectorTest(unittest.TestCase):
                 seen = self.detector.find(World((forward, left)).image(), 0)
                 self.assertAlmostEqual(seen.distance_mm / 1000, math.hypot(forward, left), delta=.1 * forward)
                 self.assertAlmostEqual(seen.bearing, -math.atan2(left, forward), delta=.03)
+
+    def test_shows_how_far_beside_the_marker_it_stands(self):
+        for right in (-.15, -.05, 0., .08, .15):
+            with self.subTest(right=right):
+                world = World((.42, right), facing=math.pi)  # The marker is to the left when Duck stands right of it.
+                world.focal, world.yaw = 667, math.atan2(right, .42)
+                detector = MarkerDetector(dict(DEFAULTS, focal_px=667.))
+                self.assertAlmostEqual(detector.find(world.image(), 0).side_mm / 1000, right, delta=.02)
+        self.assertIsNone(self.detector.find(World((1., 0.)).image(), 0).side_mm)
 
     def test_marker_seen_from_the_side_keeps_its_distance(self):
         world = World((1.5, 0.), facing=math.pi + math.radians(45))
@@ -259,6 +270,40 @@ class GoToMarkerTest(unittest.TestCase):
                     off = self.world.yaw - math.atan2(start[1] - self.world.y, start[0] - self.world.x)
                     self.assertLess(abs(off), math.radians(20))
                     self.assertLess(self.robot.now - began, 45)
+
+    def test_steps_sideways_onto_the_line_in_front_of_the_marker(self):
+        for start, gain in (((.6, .2), 1.), ((.6, -.2), 1.), ((.6, .2), 1.6), ((.6, -.2), .5)):
+            with self.subTest(start=start, gain=gain):
+                self.robot.setUp()
+                self.connect(World(start, facing=math.pi))
+                self.world.focal, self.world.side_gain = 667, gain
+                self.navigator.detector.settings = dict(DEFAULTS, focal_px=667.)
+                closest = []
+                self.on_wait = lambda: closest.append(self.world.distance())
+                result = self.go()
+                self.assertEqual(result['state'], 'arrived', result)
+                self.assertLess(abs(self.world.y - start[1]), .07)
+                self.assertGreater(min(closest), .2)
+                off = self.world.yaw - math.atan2(start[1] - self.world.y, start[0] - self.world.x)
+                self.assertLess(abs(off), math.radians(20))
+                self.assert_standing_still()
+
+    def test_sideways_steps_are_limited_and_keep_clear_of_the_wall(self):
+        for front, steps in ((None, 3), (230., 0)):
+            with self.subTest(front=front):
+                self.robot.setUp()
+                self.connect(World((.4, .15), facing=math.pi))
+                self.world.focal, self.world.side_gain, self.world.front_mm = 667, 0., front
+                self.navigator.detector.settings = dict(DEFAULTS, focal_px=667.)
+                aside, send = [], self.thing.send
+
+                def count(**body):
+                    if body['kind'] == 'move' and abs(body['twist'][1]) == .1:
+                        aside.append(body)
+                    return send(**body)
+                self.thing.send = count
+                self.assertEqual(self.go()['state'], 'arrived')
+                self.assertEqual(len(aside), steps)
 
     def test_turns_back_by_gyro_when_the_last_step_swung_the_marker_out_of_view(self):
         self.connect(World((.62, 0.)))
