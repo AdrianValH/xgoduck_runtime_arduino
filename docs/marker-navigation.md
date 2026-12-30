@@ -33,8 +33,12 @@ calibration or account binding. Add `--undo` to go back.
 2. Use a carpet or another floor with grip; on a smooth table Duck turns away while walking.
    A small swing to the side at every start is normal; Duck straightens itself while walking.
    Hold a hand near Duck, clear the floor, and stay away from stairs and table edges.
+   With new or grippier soles, do the first walks with a hand right behind and in front of it.
 3. Say “Hey Ducky, go to the marker.” Start about 1 m away.
 4. Say “Hey Ducky, stop” to end it. The cockpit's Stop button works too.
+
+Duck slows down before each stop and waits until it stands still before it looks around. If it
+falls over, the walk ends there, also after it got up by itself; Duck does not continue or sit.
 
 A happy sound means it arrived. A questioning sound means it did not; ask “what
 happened with the marker?” to hear why.

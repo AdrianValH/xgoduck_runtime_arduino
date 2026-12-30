@@ -44,8 +44,10 @@ class World:
         if not any(twist):
             self.moving, self.start_yaw = 0., self.yaw
             return
+        if not self.moving > .5 and 0 < abs(twist[0]) < .08:
+            return  # Too slow to start stepping; once it walks, it can slow down.
         self.moving += seconds
-        if self.moving <= .5 or 0 < abs(twist[0]) < .08:
+        if self.moving <= .5:
             return
         vx, vy, wz = (1.2 * twist[0], twist[1], twist[2])  # It walks slightly faster than commanded.
         self.yaw += (wz * self.turn_gain + (self.drift if vx else 0.)) * seconds
@@ -222,7 +224,7 @@ class GoToMarkerTest(unittest.TestCase):
     def test_marker_that_leaves_the_picture_up_close_never_causes_a_full_turn(self):
         # The camera on the duck needs focal_px 667, so a marker hung too high or low disappears before the stop.
         for above, hidden, state, stop in ((.09, False, 'arrived', .35), (-.09, False, 'arrived', .35),
-                                           (.2, False, 'arrived', .35), (0., True, 'lost', .77)):
+                                           (.2, False, 'arrived', .35), (0., True, 'lost', .6)):
             with self.subTest(above=above, hidden=hidden):
                 self.robot.setUp()
                 self.connect(World((1., 0.)))
@@ -270,6 +272,64 @@ class GoToMarkerTest(unittest.TestCase):
         self.connect(World((1., 0.)))
         self.world.swing = math.radians(-20)
         self.assertEqual(self.go()['state'], 'arrived')
+
+    def test_every_stretch_ends_with_a_gradual_slow_down(self):
+        self.connect(World((1.5, 0.)))
+        speeds = []
+        self.on_wait = lambda: speeds.append(self.robot.c.twist[0])
+        self.assertEqual(self.go()['state'], 'arrived')
+        stops = [before for before, now in zip(speeds, speeds[1:]) if before and not now]
+        self.assertGreater(len(stops), 2)
+        self.assertEqual(set(stops), {.03})
+        self.assertLessEqual(max(before - now for before, now in zip(speeds, speeds[1:])), .031)
+
+    def test_still_arrives_when_the_slow_down_is_refused(self):
+        self.connect(World((1., 0.)))
+        send = self.thing.send
+
+        def refuse(**body):
+            if body['kind'] == 'move' and body['twist'][0] < .09:
+                raise ValueError('Voice action queue is full.')
+            return send(**body)
+        self.thing.send = refuse
+        self.assertEqual(self.go()['state'], 'arrived')
+
+    def test_waits_until_the_body_has_stopped_swaying(self):
+        self.connect(World((1., 0.)))
+        recovery, swayed_until = self.robot.c.recovery, self.robot.now + 1.5
+
+        def sway():
+            swaying = self.robot.now < swayed_until
+            recovery.pitch_deg = 6. * math.sin(self.robot.now * 9) if swaying else 0.
+            recovery.roll_deg = 0.
+        self.on_wait = sway
+        self.navigator._settle()
+        self.assertGreaterEqual(self.robot.now, swayed_until)
+        self.assertLess(self.robot.now, swayed_until + 1.)
+
+    def test_a_fall_ends_the_walk_without_any_further_command(self):
+        for sit in (False, True):
+            with self.subTest(sit=sit):
+                self.robot.setUp()
+                self.sounds.clear()
+                self.connect(World((1., 0.)))
+                fallen, sent, send = [], [], self.thing.send
+                self.thing.send = lambda **body: (sent.append((self.robot.now, body['kind'])), send(**body))[1]
+
+                def fall():
+                    if self.world.x > .2 and not fallen and not self.robot.access._action_running():
+                        fallen.append(self.robot.now)
+                        self.robot.c.recovery.phase = 'getup'
+                        self.robot.c.recovery.transitions += 1
+                    elif fallen and self.robot.now > fallen[0] + 1.8 and self.robot.c.recovery.phase == 'getup':
+                        self.robot.c.recovery.phase = 'walk'
+                        self.robot.c.recovery.transitions += 1
+                self.on_wait = fall
+                self.navigator.start(0, sit=sit)
+                self.navigator.thread.join(50)
+                self.assertEqual(self.navigator.status()['state'], 'fell', self.navigator.status())
+                self.assertFalse([kind for at, kind in sent if at > fallen[0]])
+                self.assertEqual(self.sounds, [False])
 
     def test_waits_when_the_duck_sways_before_a_turn(self):
         self.connect(World((1., -.6)))
